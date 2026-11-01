@@ -52,31 +52,35 @@ embedding:
   query_prefix: "query: "
   passage_prefix: "passage: "
 builtin_idioms: [fastapi, aiokafka, faststream, confluent, temporal, aiohttp_client]
-# env_sources:                              # карта SERVICE_*_URL → сервис из helm values;
-#   - <чекаут>/.helm/values/prod/values.yaml  # раскомментировать ТОЛЬКО если файл существует
-services:                                   # (нет файла = громкая ошибка)
+env_sources:                                # карта SERVICE_*_URL → сервис из helm values оркестратора.
+  - <чекаут>/.helm/values/<env>/values.yaml  # ОБЯЗАТЕЛЬНО: без неё НИ ОДИН http-claim не якорится
+                                            # (static 0/50 на fresh-setup итер. 1) — ни у одного
+                                            # сервиса не задан http.base_url_env, карта — единственный
+                                            # источник. Путь к values найти `find <чекаут> -name values.yaml`
+                                            # (переезжал); нет файла = громкая ошибка.
+services:
   - name: camunda-gateway
     path: <чекаут camunda-gateway>
     python: .venv
     exclude: ["tests/**", "migrations/**", "bpmn/**"]
     idioms:
-      http_clients:
-        - name: decorator-sdk
-          file_glob: "**/clients/*.py"
-          class_glob: "*Client"
-          route_from: { decorator: "path_template", arg: 0 }
+      http_clients:                       # ПО ОДНОЙ записи на КАЖДЫЙ файл клиента (`ls **/clients/`),
+        - name: sdk-<client>                # со СВОИМ env-якорем: self.host живёт в BaseClient —
+          file_glob: "**/clients/<client>.py"   # auto-anchor наследование не обходит (TRACKED).
+          class_glob: "*Client"             # Одна запись на всех = внешние клиенты уходят в unresolved
+          route_from: { decorator: "path_template", arg: 0 }   # (fresh-setup: 27 → 3 после разнесения).
           call: "driver.fetch_content|driver.fetch"
           verb_from: { request_ctor: "Request|ProxyRequest", enum: "Method" }
-          base_url: { env: "SERVICE_VERIFICATION_REQUESTS_URL" }   # ЯВНО per-клиент:
-          # self.host живёт в BaseClient — auto-anchor наследование не обходит (TRACKED).
-          # Клиентов с разными таргетами — отдельные записи с узким file_glob/class_glob.
+          base_url: { env: "SERVICE_<ИМЯ>_URL" }   # env-имя — из values.yaml; внутренний сервис →
+                                                   # static/1.0, внешний хост → external
       producers:
         - name: publisher-enum                # enum-fanout, conf 0.8
           call: "app.services.producer.KYCEventPublisher.publish"
           channel: { kind: kafka_topic, name_from: { enum: "app.models.enums.KycTopicName" } }
-        - name: outbox-event                  # топик из pydantic-Settings дефолта → static/1.0
-          call: "app.models.outbox.Event"
-          channel: { kind: kafka_topic, name_from: { settings: "KafkaSettings.step_changed_topic" } }
+        # outbox-идиома: НЕ здесь — на fresh-setup FQN не совпал (модуль переехал, settings-класс
+        # переименован) и сервис-владелец другой. Найти фабричный метод outbox-события (`rg outbox`),
+        # повесить на сервис-владелец. Топик из ВЛОЖЕННОЙ Settings-модели статически не резолвится
+        # (R8) → канал будет env-плейсхолдер 0.6; константами НЕ подставлять.
   - name: verification-requests
     path: <чекаут verification-requests>
     python: .venv
@@ -86,7 +90,8 @@ services:                                   # (нет файла = громка�
         - name: base-consumer
           kind: base_class
           base_class: "kyc_base_consumer.base.BaseConsumer"   # FQN shared-lib — сверить
-          event_type_from: { generic_arg: 0 }
+          handler_method: "<метод-хендлер базового consumer'а>"   # ОБЯЗАТЕЛЕН (с M6); без него —
+          event_type_from: { generic_arg: 0 }                     # ошибка валидации конфига
           topic: { attr: "self.config.topic" }
   - name: document-management
     path: <чекаут document-management>
@@ -111,8 +116,8 @@ uv run codegraph index ~/kyc/ws.yaml                # первый прогон:
 1. `degraded = no` у всех трёх; `mode = full`. Иначе — venv/scip проблема, см. §1.
 2. `staged CALLS with valid dst` ≈ 94–96 %; dropped CALLS ≈ 100 (baseline 101 — честный
    динамический пол: sessionmaker-атрибуты, callable-параметры).
-3. `calls_http`: static ≈ 23, external ≈ 7 (external только при подключённом `env_sources`;
-   без него они уйдут в unresolved — это ОЖИДАЕМО, не баг), `route_prefix_unresolved = 0`.
+3. `calls_http`: static ≈ 23, external ≈ 24, unresolved ≈ 3 (fresh-setup 2026-11-01 с per-client
+   идиомами; у №7 было 23/7/29 с одной идиомой), `route_prefix_unresolved = 0`.
 4. PRODUCES/CONSUMES > 0 по обеим идиомам, `next_segments` ≈ 43, `processes` > 0.
 5. `signal_send_unlinked` мал; `producer_unresolved_channel`, `http_*_unresolved` — записать.
 
@@ -146,6 +151,13 @@ claude mcp list        # codegraph: ✔ Connected
 `docs(pilot): fresh-machine setup report`; push делает пользователь.
 
 Затем — эстафета: `WORK-MACHINE-LIVE-LLM-BRIEF.md` §0 (смоук уже сделан, сразу §1).
+
+## История
+
+- 2026-11-01 — пройден на новой машине, отчёт `reports/2026-11-01-fresh-setup-SANITIZED.md`
+  (5 прогонов, 4 правки конфига; шаблон выше уже исправлен по его находкам: `handler_method`,
+  `env_sources` обязателен, per-client http-идиомы, outbox перенесён). Открытые gap'ы R8/R9 —
+  `reports/2026-11-01-fresh-setup-open-gaps.md`.
 
 ## Правила
 
