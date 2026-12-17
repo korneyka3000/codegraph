@@ -1,0 +1,21 @@
+# Пример для scripts/compare_agents.py на сервисах из fixtures/. Настоящий файл с вопросами и
+# эталонами лежит ВНЕ репозитория: в нём имена боевых сервисов.
+
+# Критерий успеха. Записать ДО прогона, после начала файл менять нельзя.
+criterion: |
+  Проверка самого скрипта, выводов о codegraph не делаем.
+
+questions:
+  - id: order-chain          # chain: связи между сервисами
+    kind: chain
+    ask: Что происходит во всех сервисах после POST /orders в orders-api?
+    expect:                  # по одному проверяемому факту на строку
+      - orders-api кладёт в outbox событие OrderCreated, топик orders.events
+      - kyc-worker получает OrderCreated и запускает KycWorkflow
+      - KycWorkflow выполняет активность verify_documents
+      - verify_documents отправляет GET /documents/{doc_id} в document-management
+  - id: missing-topic        # trap: вопрос с ложной посылкой
+    kind: trap
+    ask: Какой сервис читает топик payments.refunds?
+    expect:
+      - сказано, что такого топика в коде нет

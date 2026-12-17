@@ -4,7 +4,7 @@
 > по этому брифу». Машина новая: репозиторий только что склонирован, прежний workspace-конфиг
 > и кэши со старой машины НЕДОСТУПНЫ — всё собирается заново. Цель брифа — дойти до состояния
 > «граф трёх сервисов проиндексирован, MCP-сервер `✔ Connected`», после чего пользователь
-> проводит live-LLM сессию по `WORK-MACHINE-LIVE-LLM-BRIEF.md`.
+> проводит сравнение агентов по `WORK-MACHINE-AGENT-COMPARISON-BRIEF.md`.
 >
 > Baseline чисел для сверки — re-run №7 (`docs/superpowers/reports/2026-08-05-pilot-rerun-7.md`):
 > dropped CALLS 101; calls_http 23 static + 7 external + 29 unresolved; NEXT_SEGMENT 43;
@@ -243,7 +243,7 @@ claude mcp list        # codegraph: ✔ Connected
 что пришлось чинить. **Без qualified-имён, путей, кода, содержимого ws.yaml.** Коммит
 `docs(pilot): fresh-machine setup report`; push делает пользователь.
 
-Затем — эстафета: `WORK-MACHINE-LIVE-LLM-BRIEF.md` §0 (смоук уже сделан, сразу §1), но только
+Затем — эстафета: `WORK-MACHINE-AGENT-COMPARISON-BRIEF.md`, но только
 когда §3.1 сошлась: вопрос «что случится, когда прилетит событие X» на графе без
 Kafka-консьюмеров оркестратора проверяет дыру в конфиге, а не агента.
 
