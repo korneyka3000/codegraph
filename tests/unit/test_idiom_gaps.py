@@ -173,6 +173,9 @@ class DocsClient:
     "class CacheClient:\n    def read(self, key):\n        return self._cache.get(key)\n",
     "class CacheClient:\n    def read(self, p, k):\n        return self._cache.get(f'{p}:{k}')\n",
     "class ConfigClient:\n    timeout: int = 5\n",
+    # путь не начинается с "/": литеральный сегмент есть только дальше
+    "class CacheClient:\n    def read(self, p, k):\n"
+    "        return self._cache.get(f'{p}:{k}/meta')\n",
     # путь целиком из переменных: ни одного литерального сегмента
     "class CacheClient:\n    def read(self, key):\n"
     "        return self._redis.get(f\"{self._prefix}/{key}\")\n",
