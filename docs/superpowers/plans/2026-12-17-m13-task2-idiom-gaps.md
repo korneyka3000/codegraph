@@ -37,7 +37,7 @@
 - *Известный промах (записать в докстринг):* `session.get(url)` с непонятной переменной не считается HTTP-вызовом — он неотличим от `cache.get(key)`.
 - `hint` говорит, чего не хватает: нет идиомы; идиома есть, но нет `handler_method`; идиома есть, но не сработала.
 
-- [ ] **Step 1: Падающие тесты**
+- [x] **Step 1: Падающие тесты**
 
 Создать `tests/unit/test_idiom_gaps.py`:
 
@@ -270,12 +270,12 @@ def test_gaps_create_no_edges_or_nodes(tmp_path):
     assert not any(n.roles for n in st.iter_nodes())
 ```
 
-- [ ] **Step 2: Убедиться, что падают**
+- [x] **Step 2: Убедиться, что падают**
 
 Run: `uv run python -m pytest tests/unit/test_idiom_gaps.py -q`
 Expected: ошибка сбора `ModuleNotFoundError: No module named 'codegraph.extractors.idiom_gaps'`
 
-- [ ] **Step 3: Детектор**
+- [x] **Step 3: Детектор**
 
 Создать `src/codegraph/extractors/idiom_gaps.py`:
 
@@ -490,7 +490,7 @@ def find_idiom_gaps(
     ]
 ```
 
-- [ ] **Step 4: Проводка в `analyze.py`**
+- [x] **Step 4: Проводка в `analyze.py`**
 
 Импорт рядом с остальными экстракторами:
 
@@ -536,19 +536,19 @@ from codegraph.extractors.idiom_gaps import find_idiom_gaps, gaps_checked_key
     staging.set_meta(gaps_checked_key(svc.name), "1")
 ```
 
-- [ ] **Step 5: Тесты проходят**
+- [x] **Step 5: Тесты проходят**
 
 Run: `uv run python -m pytest tests/unit/test_idiom_gaps.py tests/unit/test_pipeline_analyze.py tests/unit/test_kafka_extractor.py tests/unit/test_http_client_extractor.py -q`
 Expected: PASS
 
 Если тест расходится с реальным поведением фактов (например, `decorators` или `generic_arg_texts` имеют другую форму) — чинить код или сообщить, а не ослаблять проверку.
 
-- [ ] **Step 6: Весь быстрый прогон и линт**
+- [x] **Step 6: Весь быстрый прогон и линт**
 
 Run: `uv run python -m pytest -q -m "not scip and not emb and not falkordb"` и `uv run ruff check src tests`
 Expected: PASS, `All checks passed!`
 
-- [ ] **Step 7: Commit**
+- [x] **Step 7: Commit**
 
 ```bash
 git add src/codegraph/extractors/idiom_gaps.py src/codegraph/pipeline/analyze.py tests/unit/test_idiom_gaps.py
@@ -569,7 +569,7 @@ git commit -m "feat(m13): detect consumer/HTTP-client classes no idiom covered"
 - Consumes: claims `idiom_gap` (`kind`, `class_name`, `line`, `evidence`, `hint`, плюс `_service`, `_relpath` от `claims_for`) и `gaps_checked_key(service)` из `codegraph.extractors.idiom_gaps`.
 - Produces: `Staging.link_counts() -> dict[str, dict[str, int]]`; `coverage.load_previous_report(path: Path) -> dict | None`; `coverage.build_coverage(staging: Staging, services: list[str], previous: dict | None) -> dict` с ключами `counts`, `regressions`, `gaps`, `unchecked`; `build_report(..., coverage: dict | None = None)` → `report["coverage"]`.
 
-- [ ] **Step 1: Падающие тесты**
+- [x] **Step 1: Падающие тесты**
 
 Создать `tests/unit/test_coverage.py`:
 
@@ -749,12 +749,12 @@ def test_index_compares_counts_with_previous_report(tmp_path, monkeypatch):
     assert coverage["counts"]["svc0"]["http_call"] == 0
 ```
 
-- [ ] **Step 2: Убедиться, что падают**
+- [x] **Step 2: Убедиться, что падают**
 
 Run: `uv run python -m pytest tests/unit/test_coverage.py tests/unit/test_cli_index.py -q`
 Expected: `ModuleNotFoundError: No module named 'codegraph.pipeline.coverage'`; новый тест CLI — FAIL.
 
-- [ ] **Step 3: `Staging.link_counts`**
+- [x] **Step 3: `Staging.link_counts`**
 
 В `src/codegraph/stores/staging.py`, методом класса после `counts_for_service`:
 
@@ -782,7 +782,7 @@ Expected: `ModuleNotFoundError: No module named 'codegraph.pipeline.coverage'`; 
         return out
 ```
 
-- [ ] **Step 4: `pipeline/coverage.py`**
+- [x] **Step 4: `pipeline/coverage.py`**
 
 ```python
 """Полнота графа относительно кода и прошлого прогона (M13 Task 2): пробелы идиом,
@@ -840,7 +840,7 @@ def build_coverage(staging: Staging, services: list[str], previous: dict | None)
     }
 ```
 
-- [ ] **Step 5: Отчёт**
+- [x] **Step 5: Отчёт**
 
 `build_report`: последним параметром `coverage: dict | None = None`; в докстринге одна фраза («coverage (M13 T2) — возврат coverage.build_coverage, ключ "coverage" только если передан»); перед `return report`:
 
@@ -888,7 +888,7 @@ def _print_coverage(coverage: dict, console: Console) -> None:
         )
 ```
 
-- [ ] **Step 6: CLI**
+- [x] **Step 6: CLI**
 
 В `cli.py` импорт `from codegraph.pipeline.coverage import build_coverage, load_previous_report`. В `index`, сразу после `codegraph_dir = ...`:
 
@@ -910,12 +910,12 @@ def _print_coverage(coverage: dict, console: Console) -> None:
     write_report(report, report_path)
 ```
 
-- [ ] **Step 7: Тесты проходят**
+- [x] **Step 7: Тесты проходят**
 
 Run: `uv run python -m pytest tests/unit/test_coverage.py tests/unit/test_cli_index.py tests/unit/test_cli_m1b.py tests/unit/test_cli_chunk_embed.py tests/unit/test_pipeline_report.py tests/unit/test_staging.py -q`
 Expected: PASS
 
-- [ ] **Step 8: Документы**
+- [x] **Step 8: Документы**
 
 В брифе `WORK-MACHINE-FRESH-SETUP-BRIEF.md`:
 - §3.1, перед SQL: «Индексатор печатает это сам: `idiom gaps` — классы без идиомы, `dropped since previous report` — падение чисел. Числа лежат в `report.json` → `coverage.counts`. Первый прогон после обновления codegraph — без `--incremental`. SQL ниже — для ручной сверки.»
@@ -923,12 +923,12 @@ Expected: PASS
 
 В `2026-12-17-m13-working-state.md` отметить три чекбокса Task 2 и дописать ссылку: «План: `2026-12-17-m13-task2-idiom-gaps.md`».
 
-- [ ] **Step 9: Весь быстрый прогон и линт**
+- [x] **Step 9: Весь быстрый прогон и линт**
 
 Run: `uv run python -m pytest -q -m "not scip and not emb and not falkordb"` и `uv run ruff check src tests`
 Expected: PASS, `All checks passed!`
 
-- [ ] **Step 10: Commit**
+- [x] **Step 10: Commit**
 
 ```bash
 git add src/codegraph/pipeline/coverage.py src/codegraph/pipeline/report.py src/codegraph/stores/staging.py src/codegraph/cli.py tests/unit/test_coverage.py tests/unit/test_cli_index.py docs/superpowers/pilot/WORK-MACHINE-FRESH-SETUP-BRIEF.md docs/superpowers/plans/2026-12-17-m13-working-state.md
@@ -939,6 +939,6 @@ git commit -m "feat(m13): report idiom gaps and per-service drops after index"
 
 ### После задач
 
-- [ ] Финальное ревью ветки.
-- [ ] Проверка CLI на живом FalkorDB (skill `verify`): `index` на `fixtures/workspace.yaml` — тишина; на копии `fixtures/realstack` с вырезанной consumer-идиомой — названы класс и падение чисел. Нужен Docker.
-- [ ] Полный прогон тестов с контейнером (falkordb-тесты, гейты M1–M10).
+- [x] Финальное ревью ветки.
+- [x] Проверка CLI на живом FalkorDB (skill `verify`): `index` на `fixtures/workspace.yaml` — тишина; на копии `fixtures/realstack` с вырезанной consumer-идиомой — названы класс и падение чисел. Нужен Docker.
+- [x] Полный прогон тестов с контейнером (falkordb-тесты, гейты M1–M10).

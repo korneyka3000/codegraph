@@ -173,9 +173,9 @@ uv run codegraph index ~/kyc/ws.yaml                # первый прогон:
 
 ### 3.1. Числа по каждому сервису (обязательно)
 
-Индексатор печатает это сам: `idiom gaps` — типичные классы без идиомы,
-`dropped since previous report` — падение чисел. Числа лежат в
-`report.json` → `coverage.counts`. Первый прогон после обновления codegraph — без `--incremental`. SQL ниже — для ручной сверки.
+Индексатор печатает это сам: `idiom gaps` — типичные классы без идиомы, `dropped since previous
+report` — падение чисел. Числа лежат в `report.json` → `coverage.counts`. Первый прогон после
+обновления codegraph — без `--incremental`. SQL ниже — для ручной сверки.
 
 Суммы по workspace прячут потерю целого сервиса: на прогоне 2026-11-01 пропажа трёх идиом прошла
 как «другой коммит». Из каталога с `ws.yaml`:
