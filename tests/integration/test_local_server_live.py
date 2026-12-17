@@ -45,8 +45,8 @@ def cfg(tmp_path, monkeypatch):
         redis.Redis(host="127.0.0.1", port=port, retry=None).shutdown(nosave=True)
 
 
-def _values(cfg: FalkorDBConfig) -> list[int]:
-    res = connect(cfg).select_graph("g").query("MATCH (n:N) RETURN n.i ORDER BY n.i")
+def _values(cfg: FalkorDBConfig, timeout: float | None = None) -> list[int]:
+    res = connect(cfg, timeout).select_graph("g").query("MATCH (n:N) RETURN n.i ORDER BY n.i")
     return [row[0] for row in res.result_set]
 
 
@@ -96,5 +96,5 @@ def test_codegraph_keeps_using_its_server_when_docker_takes_the_wildcard_address
     connect(cfg).select_graph("g").query("CREATE (:N {i: 1})")
     with socket.create_server(("::", cfg.port), family=socket.AF_INET6, dualstack_ipv6=True):
         assert cfg.host == "localhost"  # сначала ведёт на ::1
-        assert _values(cfg) == [1]
+        assert _values(cfg, timeout=2) == [1]
         assert local_server.stop(cfg) is True

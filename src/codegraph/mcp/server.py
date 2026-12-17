@@ -50,7 +50,7 @@ logger = logging.getLogger(__name__)
 # неработающую базу, а не долгий запрос.
 STORE_TIMEOUT_S = 10.0
 START_HINT = (
-    "start it (`docker compose up -d` in the codegraph repo), or wait a minute if it is "
+    "start it (`docker compose up -d` in the codegraph repo), or wait a few minutes if it is "
     "still loading its data, and retry; no server restart needed"
 )
 

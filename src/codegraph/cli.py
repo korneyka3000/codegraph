@@ -922,7 +922,10 @@ def db_stop(
     if stopped:
         console.print(f"FalkorDB on port {cfg.port} stopped, data saved")
     else:
-        console.print(f"nothing to stop: no FalkorDB started by codegraph on port {cfg.port}")
+        console.print(
+            f"nothing to stop: no FalkorDB started by codegraph answers on port {cfg.port} "
+            "(if it is still loading its data, retry in a few minutes)"
+        )
 
 
 # M4 T2 (wheel-safe packaging, same treatment as TEMPLATE above): the default

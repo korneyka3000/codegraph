@@ -144,15 +144,15 @@ def _wait_ready(cfg: FalkorDBConfig, pid_file: Path, log: Path, deadline: float)
             refused = _refused(cfg)
             if exited and refused:
                 raise LocalServerError(
-                    f"FalkorDB from falkordblite stopped while starting, see {log}; if its "
-                    f"snapshot is damaged, move {log.with_name('falkordb.rdb')} away and run "
-                    "'codegraph load'"
+                    "FalkorDB from falkordblite stopped while starting, the reason is at the "
+                    f"end of {log}; if it is a damaged snapshot, move "
+                    f"{log.with_name('falkordb.rdb')} away and run 'codegraph load'"
                 ) from e
             if time.monotonic() >= deadline:
                 state = "did not start" if refused else "is still loading its data"
                 raise LocalServerError(
                     f"FalkorDB from falkordblite {state} after {START_TIMEOUT_S:g} s, "
-                    f"retry in a minute or see {log}"
+                    f"retry in a few minutes or see {log}"
                 ) from e
         time.sleep(0.05)
 
