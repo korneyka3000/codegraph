@@ -36,7 +36,7 @@ from codegraph.pipeline.report import build_report, print_report, write_report
 from codegraph.pipeline.scan import scan_service
 from codegraph.pipeline.stages import STAGES
 from codegraph.query.api import GraphQuery
-from codegraph.stores.falkordb.connection import StoreError, StoreUnavailable
+from codegraph.stores.falkordb.connection import StoreError, StoreUnavailable, store_error_text
 from codegraph.stores.falkordb.store import FalkorStore
 from codegraph.stores.staging import Staging
 
@@ -75,6 +75,7 @@ from codegraph.mcp.server import build_server  # noqa: E402
 # здесь была бы непатчибельной).
 app = typer.Typer(no_args_is_help=True, add_completion=False)
 console = Console()
+err_console = Console(stderr=True)  # serve: stdout там -- канал протокола MCP
 
 
 def _version_callback(value: bool) -> None:
@@ -869,18 +870,22 @@ def serve(
     cfg = _load(target_path)
     graph_name = _resolve_graph_name(cfg, graph)
 
-    # graph_exists() идёт через _store_guard как и в stats() -- недостижимость самого
-    # FalkorDB остаётся красной границей exit 1 (единый контракт со всеми
-    # store-командами). Но САМ факт "граф ещё не существует" -- НЕ ошибка здесь (в
-    # отличие от stats): index может отработать позже, пока MCP-сервер уже поднят и
-    # ждёт запросов (store_factory в build_server пересоздаёт FalkorStore на каждый
-    # tool-call -- см. query.api.GraphQuery докстринг), поэтому это жёлтое
-    # предупреждение, а не отказ стартовать.
+    # Ни недоступная база, ни отсутствие графа не мешают старту (в отличие от остальных
+    # store-команд с _store_guard): MCP-клиент поднимает сервер один раз, в начале
+    # сессии, и после выхода процесса инструментов не будет до её конца. store_factory в
+    # build_server создаёт FalkorStore на каждый вызов, поэтому базу и граф можно
+    # поднять позже без перезапуска; до тех пор инструменты отвечают {"error": ...}.
     store = FalkorStore(cfg.storage.falkordb, graph_name)
-    if not _store_guard(store.graph_exists):
-        console.print(
-            f"[yellow]graph {graph_name!r} not found yet -- run 'codegraph index' "
-            "whenever ready; server is starting anyway[/]"
+    try:
+        if not store.graph_exists():
+            err_console.print(
+                f"[yellow]graph {graph_name!r} not found yet -- run 'codegraph index' "
+                "whenever ready; server is starting anyway[/]"
+            )
+    except (StoreError, StoreUnavailable) as e:
+        err_console.print(
+            f"[yellow]{escape(store_error_text(e))}; server is starting anyway[/]",
+            soft_wrap=True,
         )
     build_server(cfg, graph_name).run()
 

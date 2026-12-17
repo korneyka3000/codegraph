@@ -19,6 +19,22 @@ class StoreUnavailable(Exception):
 StoreError = redis.exceptions.RedisError
 
 
+def store_error_text(e: Exception) -> str:
+    """Текст ошибки store для человека и агента. Подсказка про запуск -- только когда до
+    базы не достучались; ответ работающей базы (таймаут запроса, ошибка Cypher) запуском
+    не лечится."""
+    text = f"falkordb unreachable: {e}"
+    unreachable = (
+        StoreUnavailable, redis.exceptions.ConnectionError, redis.exceptions.TimeoutError,
+    )
+    if isinstance(e, unreachable):
+        text += (
+            " -- start it (`docker compose up -d` in the codegraph repo) and retry, "
+            "no server restart needed"
+        )
+    return text
+
+
 def connect(cfg: FalkorDBConfig) -> FalkorDB:
     return FalkorDB(host=cfg.host, port=cfg.port)
 

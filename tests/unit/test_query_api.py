@@ -11,6 +11,9 @@ from __future__ import annotations
 import hashlib
 from pathlib import Path
 
+import pytest
+import redis.exceptions
+
 from codegraph.embedding.fake import FakeEmbedder
 from codegraph.query.api import GraphQuery
 from codegraph.stores.falkordb.connection import StoreError, StoreUnavailable
@@ -147,6 +150,39 @@ def test_graph_stats_store_factory_failure_also_caught():
     q = GraphQuery(failing_factory, {})
     result = q.graph_stats()
     assert "falkordb unreachable" in result["error"]
+
+
+@pytest.mark.parametrize("error", [
+    redis.exceptions.ConnectionError("Error 61 connecting to localhost:6379. Connection refused."),
+    redis.exceptions.TimeoutError("Timeout reading from socket"),
+    StoreUnavailable("down"),
+])
+@pytest.mark.parametrize("call", [
+    lambda q: q.graph_stats(),
+    lambda q: q.get_source("n"),
+    lambda q: q.expand_neighbors("n"),
+    lambda q: q.who_calls("n"),
+    lambda q: q.trace_process("n"),
+    lambda q: q.find_paths("a", "b"),
+    lambda q: q.list_processes(),
+    lambda q: q.find_entrypoint("x"),
+    lambda q: q.search_code("x"),
+    lambda q: q.resolve_selector("svc:POST /x"),
+])
+def test_every_method_says_how_to_start_an_unreachable_database(call, error):
+    store = FakeStore()
+    store.raise_error = error
+    message = call(GraphQuery(_factory(store), {}))["error"]
+    assert "falkordb unreachable" in message and str(error) in message
+    assert "docker compose up -d" in message
+
+
+def test_query_error_on_a_running_database_does_not_suggest_starting_it():
+    store = FakeStore()
+    store.raise_error = redis.exceptions.ResponseError("Query timed out")
+    message = GraphQuery(_factory(store), {}).graph_stats()["error"]
+    assert "Query timed out" in message
+    assert "docker" not in message
 
 
 # -- get_source --

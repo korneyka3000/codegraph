@@ -14,7 +14,7 @@ from typer.testing import CliRunner
 
 from codegraph.cli import app
 from codegraph.config.models import DEFAULT_BUILTIN_IDIOMS, FalkorDBConfig, ServiceIdioms
-from codegraph.stores.falkordb.connection import StoreError
+from codegraph.stores.falkordb.connection import StoreError, StoreUnavailable
 from codegraph.stores.staging import Staging
 
 runner = CliRunner()
@@ -536,7 +536,7 @@ class _FakeMissingServeStore(_FakeServeStore):
 
 class _FakeUnreachableServeStore(_FakeServeStore):
     def graph_exists(self):
-        raise StoreError("Connection refused")
+        raise StoreUnavailable("Connection refused")
 
 
 class _FakeServer:
@@ -598,16 +598,27 @@ def test_serve_warns_but_still_starts_when_graph_not_found(tmp_path, monkeypatch
     assert build_calls[0]["server"].run_called is True
 
 
-def test_serve_store_unreachable_is_red_error_exit_1_and_never_starts_server(
-    tmp_path, monkeypatch
-):
+def test_serve_starts_without_the_database_and_warns_on_stderr_only(tmp_path, monkeypatch):
+    """MCP-клиент поднимает serve один раз, в начале сессии: завершись он здесь, все
+    инструменты пропали бы до её конца. Базу можно запустить и позже."""
     root = _write_workspace(tmp_path, n_services=1, graph_name="wsgraph")
     build_calls: list[dict] = []
     monkeypatch.setattr("codegraph.cli.FalkorStore", _FakeUnreachableServeStore)
     monkeypatch.setattr("codegraph.cli.build_server", _fake_build_server(build_calls))
 
     result = runner.invoke(app, ["serve", str(root)])
-    assert result.exit_code == 1
-    assert "falkordb unreachable" in result.output
-    assert "Traceback" not in result.output
-    assert build_calls == []  # never got to build_server/run -- hard boundary, no partial start
+    assert result.exit_code == 0, result.output
+    assert build_calls[0]["server"].run_called is True
+    assert "falkordb unreachable" in result.stderr
+    assert "docker compose up -d" in result.stderr
+    assert result.stdout == ""  # stdout -- канал протокола MCP
+
+
+def test_serve_warns_about_missing_graph_on_stderr_only(tmp_path, monkeypatch):
+    root = _write_workspace(tmp_path, n_services=1, graph_name="wsgraph")
+    monkeypatch.setattr("codegraph.cli.FalkorStore", _FakeMissingServeStore)
+    monkeypatch.setattr("codegraph.cli.build_server", _fake_build_server([]))
+
+    result = runner.invoke(app, ["serve", str(root)])
+    assert "not found" in result.stderr
+    assert result.stdout == ""
