@@ -176,6 +176,7 @@ from codegraph.extractors.base import FileContext
 from codegraph.extractors.calls import build_calls
 from codegraph.extractors.fastapi_ext import extract_fastapi
 from codegraph.extractors.http_client_ext import extract_http_client
+from codegraph.extractors.idiom_gaps import find_idiom_gaps, gaps_checked_key
 from codegraph.extractors.kafka_ext import extract_kafka
 from codegraph.extractors.python_core import extract as extract_python_core
 from codegraph.extractors.temporal_ext import extract_temporal
@@ -428,18 +429,21 @@ def _extract_join_and_stage(
         edges.extend(res.edges)
         imports_external += res.stats["imports_external"]
 
+        # def-index -> node id, из ЭТОГО ЖЕ python_core-прогона: nodes[0] всегда
+        # Service (общий по сервису, не per-file), res.nodes[0] — Module этого
+        # файла, res.nodes[1:] — ровно по одному узлу на facts.defs[rp], в том же
+        # порядке (python_core.extract строит их именно так, один append на def).
+        # None -> Module id (T5): CallFact.enclosing_def уже None для module-level
+        # вызовов, так что .get(call.enclosing_def) резолвится сюда без спецветки.
+        node_ids: dict[int | None, str] = {
+            d.index: n.id
+            for d, n in zip(facts_by_file[rp].defs, res.nodes[1:], strict=True)
+        }
+        node_ids[None] = res.nodes[0].id
+        consumer_srcs: set[str] = set()
+        http_srcs: set[str] = set()
+
         if domain_active:
-            # def-index -> node id, из ЭТОГО ЖЕ python_core-прогона: nodes[0] всегда
-            # Service (общий по сервису, не per-file), res.nodes[0] — Module этого
-            # файла, res.nodes[1:] — ровно по одному узлу на facts.defs[rp], в том же
-            # порядке (python_core.extract строит их именно так, один append на def).
-            # None -> Module id (T5): CallFact.enclosing_def уже None для module-level
-            # вызовов, так что .get(call.enclosing_def) резолвится сюда без спецветки.
-            node_ids: dict[int | None, str] = {
-                d.index: n.id
-                for d, n in zip(facts_by_file[rp].defs, res.nodes[1:], strict=True)
-            }
-            node_ids[None] = res.nodes[0].id
             # T6 review fix: ONE ConstTable per file, shared by both consts-consuming
             # extractors (kafka + http_client) -- was built inside kafka's own branch
             # (and internally by extract_http_client), i.e. twice when both active.
@@ -487,6 +491,7 @@ def _extract_join_and_stage(
                     domain_roles.setdefault(nid, set()).update(rs)
                 domain_channels.extend(kr.channels)
                 domain_edges.extend(kr.edges)
+                consumer_srcs.update(e.src for e in kr.edges if e.type == "CONSUMES")
                 for key in kafka_stats:
                     kafka_stats[key] += kr.stats[key]
 
@@ -527,8 +532,16 @@ def _extract_join_and_stage(
                 # http_call: per-file claim, consumed later by S7 (T7) via
                 # staging.claims_for + the cross-service http_route table (CALLS_HTTP).
                 staging.add_claims(svc.name, rp, "http_call", hr.claims)
+                http_srcs.update(c["src_id"] for c in hr.claims)
                 for key in http_stats:
                     http_stats[key] += hr.stats[key]
+
+        # M13 T2: диагностика непокрытого -- вне domain_active намеренно: сервис, у
+        # которого идиом нет совсем, и есть самый громкий пробел.
+        staging.add_claims(
+            svc.name, rp, "idiom_gap",
+            find_idiom_gaps(ctx, node_ids, svc_idioms, consumer_srcs, http_srcs),
+        )
 
     if domain_roles or domain_node_props:
         nodes = [_apply_role_props_patch(n, domain_roles, domain_node_props) for n in nodes]
@@ -638,6 +651,9 @@ def _analyze_full(
     ej = _extract_join_and_stage(
         svc, staging, relpaths, files, facts_by_file, active_idioms, idioms, degraded,
     )
+    # M13 T2: только full проходит по ВСЕМ файлам, поэтому только он вправе сказать
+    # "пробелы проверены" (staging от старой версии + --incremental проверил бы часть).
+    staging.set_meta(gaps_checked_key(svc.name), "1")
 
     # 7. отчёт ("service" -- первым ключом: report.build_report ожидает его в каждом
     # per_service-элементе, и его источник -- сам _analyze_full, не вызывающая сторона)
