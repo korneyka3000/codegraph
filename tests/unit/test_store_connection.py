@@ -2,33 +2,21 @@
 
 from __future__ import annotations
 
-import socket
-import time
-
 import pytest
 import redis.exceptions
 
 from codegraph.config.models import FalkorDBConfig
-from codegraph.stores.falkordb.connection import StoreError, StoreUnavailable, store_error_text
+from codegraph.stores.falkordb.connection import StoreUnavailable, store_error_text
 from codegraph.stores.falkordb.store import FalkorStore
 
 HINT = "start it"
 
 
-@pytest.fixture
-def silent_port():
-    """Порт, который принимает соединение и молчит: так ведёт себя проброс порта Docker,
-    пока контейнер ещё поднимается."""
-    with socket.create_server(("127.0.0.1", 0)) as server:
-        yield server.getsockname()[1]
-
-
-def test_store_timeout_bounds_a_server_that_never_answers(silent_port):
-    store = FalkorStore(FalkorDBConfig(host="127.0.0.1", port=silent_port), "g", timeout=0.2)
-    started = time.monotonic()
-    with pytest.raises(StoreError):
-        store.graph_exists()
-    assert time.monotonic() - started < 2  # одна попытка, без повторов redis-py
+def test_store_timeout_bounds_a_server_that_never_answers(silent_server):
+    cfg = FalkorDBConfig(host="127.0.0.1", port=silent_server.port)
+    with pytest.raises(redis.exceptions.TimeoutError):
+        FalkorStore(cfg, "g", timeout=0.2).graph_exists()
+    assert silent_server.connections == 1  # одна попытка, без повторов redis-py
 
 
 @pytest.mark.parametrize("error", [

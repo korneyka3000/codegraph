@@ -45,8 +45,9 @@ from codegraph.stores.falkordb.store import FalkorStore
 
 logger = logging.getLogger(__name__)
 
-# Таймаут запросов на чтение у самой базы -- 1 с (TIMEOUT в docker-compose.yml), так что
-# 10 с молчания означают неработающую базу, а не долгий запрос.
+# База сама обрывает запрос на чтение через 1 с (`TIMEOUT 1000` в FALKORDB_ARGS образа
+# falkordb/falkordb) и присылает "Query timed out", так что 10 с молчания означают
+# неработающую базу, а не долгий запрос.
 STORE_TIMEOUT_S = 10.0
 START_HINT = (
     "start it (`docker compose up -d` in the codegraph repo) and retry, "

@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import redis.exceptions
 from falkordb import FalkorDB
-from redis.backoff import NoBackoff
-from redis.retry import Retry
 
 from codegraph.config.models import FalkorDBConfig
 
@@ -35,15 +33,12 @@ def store_error_text(e: Exception, hint: str = "") -> str:
 
 
 def connect(cfg: FalkorDBConfig, timeout: float | None = None) -> FalkorDB:
-    """timeout (секунды на подключение и на каждый ответ, одна попытка) -- для
+    """timeout (секунды на подключение и на каждый ответ) -- для
     MCP-сервера: порт, который принял соединение и молчит (проброс Docker, пока
     контейнер поднимается), иначе подвесил бы его навсегда. None -- ждать сколько нужно:
     запись графа при `load` может идти долго."""
-    if timeout is None:
-        return FalkorDB(host=cfg.host, port=cfg.port)
     return FalkorDB(
         host=cfg.host, port=cfg.port, socket_timeout=timeout, socket_connect_timeout=timeout,
-        retry=Retry(NoBackoff(), 0),
     )
 
 

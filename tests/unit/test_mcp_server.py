@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import socket
 
 import pytest
 from fastmcp import Client
@@ -131,18 +130,16 @@ def test_build_server_constructs_fine_when_make_embedder_raises(tmp_path, monkey
 
 
 def test_tool_on_a_silent_database_answers_with_the_start_hint_instead_of_hanging(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, silent_server
 ):
     monkeypatch.setattr(server_mod, "STORE_TIMEOUT_S", 0.2)
-    with socket.create_server(("127.0.0.1", 0)) as silent:
-        db = FalkorDBConfig(host="127.0.0.1", port=silent.getsockname()[1])
-        cfg = _cfg(tmp_path).model_copy(update={"storage": StorageConfig(falkordb=db)})
-        server = server_mod.build_server(cfg, "g")
+    db = FalkorDBConfig(host="127.0.0.1", port=silent_server.port)
+    cfg = _cfg(tmp_path).model_copy(update={"storage": StorageConfig(falkordb=db)})
 
-        async def call() -> dict:
-            async with Client(server) as client:
-                return (await client.call_tool("graph_stats", {})).data
+    async def call() -> dict:
+        async with Client(server_mod.build_server(cfg, "g")) as client:
+            return (await client.call_tool("graph_stats", {})).data
 
-        result = asyncio.run(asyncio.wait_for(call(), timeout=5))
-    assert "falkordb unreachable" in result["error"]
-    assert "docker compose up -d" in result["error"]
+    error = asyncio.run(call())["error"]
+    assert error.startswith("falkordb unreachable: Timeout")  # таймаут, а не обрыв через 3 с
+    assert "docker compose up -d" in error

@@ -50,9 +50,49 @@ either environment."""
 
 from __future__ import annotations
 
+import socket
+import threading
+import time
+
 import pytest
 
 from codegraph.embedding.fake import FakeEmbedder
+
+
+class SilentServer:
+    """Принимает соединения и молчит: так ведёт себя проброс порта Docker, пока контейнер
+    ещё поднимается. Через 3 с соединение закрывается, чтобы код без таймаута ронял тест,
+    а не подвешивал весь прогон."""
+
+    def __init__(self) -> None:
+        self._server = socket.create_server(("127.0.0.1", 0))
+        self.port: int = self._server.getsockname()[1]
+        self.connections = 0
+        threading.Thread(target=self._serve, daemon=True).start()
+
+    def _serve(self) -> None:
+        while True:
+            try:
+                conn, _ = self._server.accept()
+            except OSError:  # сервер закрыт в close()
+                return
+            self.connections += 1
+            threading.Thread(target=self._hold, args=(conn,), daemon=True).start()
+
+    @staticmethod
+    def _hold(conn: socket.socket) -> None:
+        with conn:
+            time.sleep(3)
+
+    def close(self) -> None:
+        self._server.close()
+
+
+@pytest.fixture
+def silent_server():
+    server = SilentServer()
+    yield server
+    server.close()
 
 
 @pytest.fixture(autouse=True)
