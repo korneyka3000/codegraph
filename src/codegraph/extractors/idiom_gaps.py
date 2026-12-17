@@ -13,10 +13,12 @@
   - консьюмер: база `<...Consumer...>[...]`. База без generic-аргумента сюда не входит,
     её считает consumer_base_class_no_generic. TypeVar этого же файла в аргументе --
     промежуточная база, не консьюмер.
-  - HTTP-клиент: класс `*Client` и путь, начинающийся с "/", в декораторе метода или в
+  - HTTP-клиент: класс `*Client` и путь с литеральным сегментом после "/", в декораторе метода или в
     аргументе get/post/put/delete/patch.
-Известный промах: `session.get(url)`, где url -- переменная, неотличим от
-`cache.get(key)` и пробелом не считается.
+Известные промахи: `session.get(url)`, где url -- переменная, и путь, целиком собранный из
+переменных (`get(f"{base}/{key}")`), неотличимы от `cache.get(key)` и пробелом не считаются.
+Известное ложное срабатывание: TypeVar, импортированный из другого модуля, не распознаётся,
+поэтому промежуточная generic-база с ним попадёт в отчёт.
 """
 
 from __future__ import annotations
@@ -121,10 +123,17 @@ def _consumer_gaps(
 # -- HTTP-клиенты --
 
 
+def _has_literal_segment(path: str) -> bool:
+    """"/" и следом символ, не являющийся "/" или "{": f"{prefix}/{key}" -- не путь."""
+    return any(
+        ch not in "/{" for i, ch in enumerate(path) if i > 0 and path[i - 1] == "/"
+    )
+
+
 def _path_arg(call: CallFact, consts: ConstTable) -> str | None:
     for arg in call.args:
         path, _ = _resolve_path(resolve_arg(arg, consts))
-        if path is not None and path.startswith("/"):
+        if path is not None and _has_literal_segment(path):
             return path
     return None
 

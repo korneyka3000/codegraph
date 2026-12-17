@@ -159,7 +159,9 @@ def _print_coverage(coverage: dict, console: Console) -> None:
             f"{r['service']} {r['kind']} {r['before']} -> {r['after']}" for r in regressions
         )
         console.print(
-            f"[yellow]dropped since previous report: {escape(detail)}[/]", soft_wrap=True,
+            f"[yellow]dropped since previous report: {escape(detail)}; "
+            "shown once, check the idioms of these services[/]",
+            soft_wrap=True,
         )
     unchecked = coverage.get("unchecked", [])
     if unchecked:

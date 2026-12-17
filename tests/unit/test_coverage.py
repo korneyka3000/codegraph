@@ -42,6 +42,8 @@ def staging(tmp_path):
         _edge("sym:a:h1", "chan:temporal_signal:s", "PRODUCES"),
         _edge("sym:a:h1", "sym:a:h2", "CALLS"),
     ], origin_service="a")
+    # тот же CONSUMES-ребро под другим origin_service (S7 пишет с пустым): считается один раз
+    st.upsert_edges([_edge("sym:a:h1", "chan:event_type:X", "CONSUMES")], origin_service="x")
     st.add_claims("b", "app/c.py", "http_call", [{"path": "/1"}, {"path": "/2"}])
     for svc in ("a", "b"):
         st.set_meta(gaps_checked_key(svc), "1")
@@ -139,10 +141,26 @@ def test_print_report_names_regression():
     out = _printed(_coverage(regressions=[
         {"service": "a", "kind": "consumes_kafka", "before": 16, "after": 0},
     ]))
-    assert "a consumes_kafka 16 -> 0" in out
+    assert (
+        "dropped since previous report: a consumes_kafka 16 -> 0; "
+        "shown once, check the idioms of these services"
+    ) in out
 
 
 def test_print_report_names_unchecked_services():
     out = _printed(_coverage(unchecked=["a", "b"]))
     assert "idiom gaps not checked for a, b" in out
     assert "without --incremental" in out
+
+
+@pytest.mark.parametrize("previous", [
+    {"coverage": None},
+    {"coverage": []},
+    {"coverage": {"counts": None}},
+    {"coverage": {"counts": ["a"]}},
+    {"coverage": {"counts": {"a": 5}}},
+    {"coverage": {"counts": {"a": {"http_call": "9"}}}},
+    {"coverage": {"counts": {"a": {"http_call": None}}}},
+])
+def test_malformed_previous_report_gives_no_regressions(staging, previous):
+    assert build_coverage(staging, ["a", "b"], previous)["regressions"] == []

@@ -26,13 +26,30 @@ def load_previous_report(path: Path) -> dict | None:
     return report if isinstance(report, dict) else None
 
 
+def _previous_counts(previous: dict | None) -> dict[str, dict[str, int]]:
+    """counts прошлого отчёта в виде {сервис: {вид: int}}. Спускаемся только в dict,
+    сравниваем только int: любая другая форма значит "сравнивать не с чем" -- битый файл
+    не должен валить index (и не должен переживать перезапись отчёта)."""
+    coverage = (previous or {}).get("coverage")
+    counts = coverage.get("counts") if isinstance(coverage, dict) else None
+    if not isinstance(counts, dict):
+        return {}
+    return {
+        service: {
+            k: v for k, v in kinds.items()
+            if isinstance(v, int) and not isinstance(v, bool)
+        }
+        for service, kinds in counts.items() if isinstance(kinds, dict)
+    }
+
+
 def build_coverage(staging: Staging, services: list[str], previous: dict | None) -> dict:
     """counts -- по каждому сервису воркспейса; regressions -- что упало против previous;
     gaps -- claims idiom_gap; unchecked -- сервисы, чей staging собран до появления
     проверки пробелов (пустой gaps для них ничего не значит)."""
     staged = staging.link_counts()
     counts = {s: {k: staged.get(s, {}).get(k, 0) for k in _KINDS} for s in services}
-    before = (previous or {}).get("coverage", {}).get("counts", {})
+    before = _previous_counts(previous)
     regressions = [
         {"service": s, "kind": k, "before": before[s][k], "after": counts[s][k]}
         for s in services if s in before

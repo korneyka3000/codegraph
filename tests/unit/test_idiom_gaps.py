@@ -173,6 +173,9 @@ class DocsClient:
     "class CacheClient:\n    def read(self, key):\n        return self._cache.get(key)\n",
     "class CacheClient:\n    def read(self, p, k):\n        return self._cache.get(f'{p}:{k}')\n",
     "class ConfigClient:\n    timeout: int = 5\n",
+    # путь целиком из переменных: ни одного литерального сегмента
+    "class CacheClient:\n    def read(self, key):\n"
+    "        return self._redis.get(f\"{self._prefix}/{key}\")\n",
     # HTTP-подобный вызов вне *Client
     "class Loader:\n    def read(self):\n        return self._s.get('/documents')\n",
     # консьюмер без generic-аргумента -- его считает consumer_base_class_no_generic
@@ -215,12 +218,25 @@ def test_only_full_analysis_marks_service_as_checked(tmp_path):
     assert st.get_meta(gaps_checked_key("svc")) == "1"
 
 
-def test_gaps_create_no_edges_or_nodes(tmp_path):
-    svc = _service(
-        tmp_path, "from lib import BaseConsumer\n\n\nclass A(BaseConsumer[int]):\n    pass\n"
-    )
-    st = Staging(tmp_path / "s.db")
-    analyze_service(svc, st, tmp_path / "cache", runner=_FailRunner())
-    assert len(st.claims_for("idiom_gap", "svc")) == 1
-    assert {e.type for e in st.iter_edges()} <= {"CONTAINS", "IMPORTS"}
-    assert not any(n.roles for n in st.iter_nodes())
+def test_gaps_create_no_edges_or_nodes(tmp_path, monkeypatch):
+    """Тот же сервис с отключённым детектором даёт те же узлы и рёбра."""
+    source = "from lib import BaseConsumer\n\n\nclass A(BaseConsumer[int]):\n    pass\n"
+
+    def run(name, with_detector):
+        if not with_detector:
+            monkeypatch.setattr("codegraph.pipeline.analyze.find_idiom_gaps", lambda *a: [])
+        base = tmp_path / name
+        base.mkdir()
+        st = Staging(base / "s.db")
+        analyze_service(
+            _service(base, source), st, base / "cache", runner=_FailRunner(),
+        )
+        return st
+
+    with_gaps = run("on", True)
+    without = run("off", False)
+    assert len(with_gaps.claims_for("idiom_gap", "svc")) == 1
+    assert without.claims_for("idiom_gap", "svc") == []
+    assert sorted(with_gaps.iter_nodes(), key=lambda n: n.id) == sorted(
+        without.iter_nodes(), key=lambda n: n.id)
+    assert sorted(with_gaps.iter_edges(), key=repr) == sorted(without.iter_edges(), key=repr)
