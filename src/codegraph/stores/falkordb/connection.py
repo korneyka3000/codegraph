@@ -6,6 +6,7 @@ import redis.exceptions
 from falkordb import FalkorDB
 
 from codegraph.config.models import FalkorDBConfig
+from codegraph.stores.falkordb import local_server
 
 
 class StoreUnavailable(Exception):
@@ -36,7 +37,21 @@ def connect(cfg: FalkorDBConfig, timeout: float | None = None) -> FalkorDB:
     """timeout (секунды на подключение и на каждый ответ) -- для
     MCP-сервера: порт, который принял соединение и молчит (проброс Docker, пока
     контейнер поднимается), иначе подвесил бы его навсегда. None -- ждать сколько нужно:
-    запись графа при `load` может идти долго."""
+    запись графа при `load` может идти долго.
+
+    Локальная база не запущена -> поднимает свою (см. local_server) и пробует ещё раз."""
+    try:
+        return _client(cfg, timeout)  # подключается сразу, в конструкторе
+    except redis.exceptions.ConnectionError:
+        try:
+            if not local_server.start_if_down(cfg):
+                raise
+        except local_server.LocalServerError as e:
+            raise StoreUnavailable(str(e)) from e
+    return _client(cfg, timeout)
+
+
+def _client(cfg: FalkorDBConfig, timeout: float | None) -> FalkorDB:
     return FalkorDB(
         host=cfg.host, port=cfg.port, socket_timeout=timeout, socket_connect_timeout=timeout,
     )

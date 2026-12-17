@@ -25,7 +25,12 @@ next_segments 4, processes 2, 34 chunks; трасса `orders-api:POST /orders` 
 orders-api → kyc-worker → document-management. Тулчейн (node/npx, scip-python, FalkorDB,
 локальный эмбеддер) РАБОТАЕТ. Три сервиса склонированы, у каждого установлен `.venv`.
 
-Быстрая проверка: `docker ps | grep codegraph-falkordb`, `uv run codegraph doctor`.
+Быстрая проверка: `uv run codegraph doctor`.
+
+**Docker больше не обязателен** (Mac с Apple Silicon, macOS 15+): после `uv sync --extra local-emb`
+codegraph сам поднимает FalkorDB, если она не запущена. Переход с Docker: `docker compose down`
+(том с данными остаётся), затем `uv run codegraph load ~/kyc/ws.yaml` — граф загрузится из staging без
+переиндексации. Останетесь на Docker — задайте в `ws.yaml` `storage.falkordb.autostart: false`.
 
 ## 1. Сервисы и их чекауты
 

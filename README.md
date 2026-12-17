@@ -35,8 +35,9 @@ MCP-сервер с 9 типизированными read-only инструме�
 ## Требования
 
 - Python ≥ 3.12, [uv](https://docs.astral.sh/uv/)
-- Docker + Docker Compose — FalkorDB (граф + HNSW vector + fulltext в одном
-  контейнере, `docker-compose.yml`)
+- FalkorDB (граф + HNSW vector + fulltext). На Mac с Apple Silicon и macOS 15+ ставится
+  вместе с зависимостями (пакет `falkordblite`), codegraph запускает её сам. На других
+  платформах — Docker + Docker Compose (`docker-compose.yml`)
 - Node.js/npx — для `scip-python` (символьный резолвер); без него сервисы просто
   деградируют в эвристический fallback (см. «Режимы деградации»), пайплайн не падает
 - (опционально) `OPENAI_API_KEY` / `VOYAGE_API_KEY`, если не используете локальный
@@ -45,7 +46,7 @@ MCP-сервер с 9 типизированными read-only инструме�
 ## Быстрый старт
 
 ```bash
-# 1. FalkorDB
+# 1. FalkorDB -- только если codegraph не запускает её сам (см. «Требования»)
 docker compose up -d
 
 # 2. Зависимости
@@ -215,6 +216,7 @@ workspace, а не в точечных правках внутри одного 
 | `codegraph stats [TARGET] [--graph NAME]` | Узлы по `kind` / рёбра по `type`. |
 | `codegraph trace SELECTOR [TARGET] [--graph NAME] [--format text\|mermaid] [--full]` | Трассировка от точки входа (`"<service>:<METHOD> <path>"` либо `"<service>:<dotted.qualified.name>"`). По умолчанию сегменты длиннее 15 шагов схлопывают длинные линейные хвосты («⋯ N внутренних вызовов» / mermaid-метка `(⋯N)`) — `--full` отключает схлопывание. |
 | `codegraph serve [TARGET] [--graph NAME]` | MCP-сервер (stdio). |
+| `codegraph db-stop [TARGET]` | Остановить FalkorDB, которую codegraph запустил сам. |
 | `codegraph eval retrieval [TARGET] [--graph NAME] [--k N] [--questions PATH] [--exact]` | Прогон golden-вопросов (hit@k) через `search_code(mode="hybrid")` — отчёт, не CI-гейт. `--exact` — детерминированный полный скан вместо ANN (см. «Ограничения»). |
 | `codegraph --version` | Версия установленного пакета. |
 
@@ -274,8 +276,14 @@ workspace, а не в точечных правках внутри одного 
   реальный ~60k LOC сервис: ≈100%, экономит только skip неизменённых сервисов —
   см. [пилот-отчёт](docs/superpowers/reports/2026-07-18-m4-pilot.md)), а не
   «мгновенно».
-- **FalkorDB — in-memory.** Граф живёт в памяти контейнера; персистентность —
-  docker volume (`falkordb-data`), но настоящий источник восстановления —
+- **FalkorDB без Docker.** Если на локальном порту никто не отвечает, codegraph поднимает
+  свою базу: данные и лог — в `~/.codegraph/falkordb/<порт>`, она остаётся работать в фоне,
+  остановить — `codegraph db-stop`. Графы из Docker в неё не переносятся: один раз выполните
+  `codegraph load`. Чтобы работать только с Docker, задайте `storage.falkordb.autostart: false`:
+  иначе, пока контейнер остановлен, порт займёт своя база, и контейнер не запустится.
+- **FalkorDB — in-memory.** Граф живёт в памяти; персистентность — снимок на диск (у Docker —
+  volume `falkordb-data`; своя база сохраняет его не позже чем через минуту после записи),
+  но настоящий источник восстановления —
   `staging.db` (создаёт `index`) и `codegraph load`, которая пересобирает граф
   из staging без повторного SCIP-анализа/эмбеддинга.
 - **Повторный `index` без изменений не переэмбеддит** (persistent cache по
@@ -286,7 +294,7 @@ workspace, а не в точечных правках внутри одного 
 ## Тесты
 
 ```bash
-uv run pytest                              # unit + falkordb (нужен docker compose up -d)
+uv run pytest                              # unit + falkordb (нужна запущенная база: Docker или своя)
 uv run pytest -m "scip or emb"             # + реальный scip-python / реальный эмбеддер
 ```
 

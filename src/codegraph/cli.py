@@ -906,6 +906,20 @@ def serve(
     build_server(cfg, graph_name).run()
 
 
+@app.command("db-stop")
+def db_stop(
+    target: Path | None = typer.Argument(None),  # noqa: B008 -- typer marker call, idiomatic
+) -> None:
+    """Остановить FalkorDB, которую codegraph запустил сам (данные сохраняются)."""
+    from codegraph.stores.falkordb import local_server
+
+    cfg = _load(target if target is not None else Path.cwd()).storage.falkordb
+    if _store_guard(lambda: local_server.stop(cfg)):
+        console.print(f"FalkorDB on port {cfg.port} stopped, data saved")
+    else:
+        console.print(f"nothing to stop: no FalkorDB started by codegraph on port {cfg.port}")
+
+
 # M4 T2 (wheel-safe packaging, same treatment as TEMPLATE above): the default
 # --questions file ships INSIDE the package (src/codegraph/data/questions.yaml) --
 # the old Path(__file__).parent.parent.parent / "fixtures" / ... construction reached

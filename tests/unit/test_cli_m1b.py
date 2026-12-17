@@ -632,3 +632,22 @@ def test_serve_warns_about_missing_graph_on_stderr_only(tmp_path, monkeypatch):
     result = runner.invoke(app, ["serve", str(root)])
     assert "not found" in result.stderr
     assert result.stdout == ""
+
+
+# -- db-stop --
+
+
+@pytest.mark.parametrize(("stopped", "expected"), [
+    (True, "stopped"),
+    (False, "nothing to stop"),
+])
+def test_db_stop_reports_what_happened(tmp_path, monkeypatch, stopped, expected):
+    root = _write_workspace(tmp_path, n_services=1)
+    seen: list[FalkorDBConfig] = []
+    monkeypatch.setattr(
+        "codegraph.stores.falkordb.local_server.stop", lambda cfg: seen.append(cfg) or stopped
+    )
+    result = runner.invoke(app, ["db-stop", str(root)])
+    assert result.exit_code == 0, result.output
+    assert expected in result.output
+    assert seen == [FalkorDBConfig()]

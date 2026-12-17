@@ -1,0 +1,75 @@
+"""Настоящий сервер из falkordblite: свободный порт и временный HOME, Docker не нужен."""
+
+from __future__ import annotations
+
+import os
+import socket
+import subprocess
+import sys
+
+import pytest
+from falkordb import FalkorDB
+
+from codegraph.config.models import FalkorDBConfig
+from codegraph.stores.falkordb import local_server
+from codegraph.stores.falkordb.connection import connect
+
+_real_bin_dir = local_server.bin_dir  # до подмены в tests/conftest.py
+
+pytestmark = pytest.mark.skipif(
+    _real_bin_dir() is None, reason="falkordblite has no build for this platform"
+)
+
+WRITER = """
+import sys
+from codegraph.config.models import FalkorDBConfig
+from codegraph.stores.falkordb.connection import connect
+g = connect(FalkorDBConfig(port=int(sys.argv[1]))).select_graph("g")
+g.query(f"CREATE (:N {{i: {sys.argv[2]}}})")
+"""
+
+
+@pytest.fixture
+def cfg(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(local_server, "bin_dir", _real_bin_dir)
+    with socket.create_server(("127.0.0.1", 0)) as s:
+        port = s.getsockname()[1]
+    cfg = FalkorDBConfig(port=port)
+    yield cfg
+    local_server.stop(cfg)
+
+
+def _values(cfg: FalkorDBConfig) -> list[int]:
+    res = connect(cfg).select_graph("g").query("MATCH (n:N) RETURN n.i ORDER BY n.i")
+    return [row[0] for row in res.result_set]
+
+
+def test_connect_starts_the_server_and_data_survive_stop_and_start(cfg):
+    connect(cfg).select_graph("g").query("CREATE (:N {i: 1})")
+    assert local_server.stop(cfg) is True
+    assert local_server.stop(cfg) is False  # уже остановлен
+    assert _values(cfg) == [1]  # connect поднял его снова
+
+
+def test_processes_starting_at_once_share_one_server_and_lose_nothing(cfg):
+    env = {**os.environ}
+    writers = [
+        subprocess.Popen(
+            [sys.executable, "-c", WRITER, str(cfg.port), str(i)], env=env,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+        for i in range(4)
+    ]
+    outputs = [w.communicate(timeout=60) for w in writers]
+    assert [w.returncode for w in writers] == [0] * 4, outputs
+    assert [out for out, _ in outputs] == [""] * 4  # под serve stdout -- канал MCP
+    assert _values(cfg) == [0, 1, 2, 3]  # сервер пережил процессы, которые его запускали
+
+
+def test_stop_leaves_a_foreign_server_alone(cfg, tmp_path, monkeypatch):
+    connect(cfg)
+    with monkeypatch.context() as m:
+        m.setattr(local_server, "data_dir", lambda port: tmp_path / "other")
+        assert local_server.stop(cfg) is False
+    assert FalkorDB(port=cfg.port).list_graphs() == []  # всё ещё отвечает

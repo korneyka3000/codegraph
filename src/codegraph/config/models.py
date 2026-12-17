@@ -385,6 +385,8 @@ class HttpExposure(_Strict):
 class FalkorDBConfig(_Strict):
     host: str = "localhost"
     port: int = 6379
+    # база не запущена -> поднять свою из пакета falkordblite (stores/falkordb/local_server.py)
+    autostart: bool = True
 
 
 class StorageConfig(_Strict):

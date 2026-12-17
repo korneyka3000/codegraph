@@ -10,6 +10,9 @@ dependencies = [
     "rich>=13.7",
     "protobuf>=7.35,<8",
     "falkordb>=1.0.10",
+    # Бинарники FalkorDB для запуска без Docker. Версия закреплена: с 0.12 внутри FalkorDB 6.x,
+    # у неё другие результаты полнотекстового поиска. Маркер -- проверенная платформа.
+    "falkordblite==0.10.0 ; sys_platform == 'darwin' and platform_machine == 'arm64' and python_version < '3.15'",
     "tree-sitter>=0.23",
     "tree-sitter-python>=0.23",
     "pathspec>=0.12",
@@ -37,6 +40,10 @@ dev = [
     "ruff>=0.5",
     "grpcio-tools>=1.64",
 ]
+
+[tool.uv]
+# нет готовой сборки (macOS старше 15) -- сразу ошибка, а не компиляция FalkorDB из исходников
+no-build-package = ["falkordblite"]
 
 [build-system]
 requires = ["hatchling"]
