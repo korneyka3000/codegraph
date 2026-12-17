@@ -15,8 +15,8 @@
     идиомы такой класс не виден нигде). TypeVar этого же файла в аргументе --
     промежуточная база, не консьюмер.
   - HTTP-клиент: класс `*Client` и путь, начинающийся с "/" и содержащий литеральный
-    сегмент (не только переменные), в декораторе метода или в аргументе 0 (либо `url=`,
-    `path=`) get/post/put/delete/patch.
+    сегмент (не только переменные), -- в любом аргументе декоратора метода или в
+    аргументе 0 (либо `url=`, `path=`) get/post/put/delete/patch.
 
 Известные промахи:
   - `session.get(url)` с переменной и путь, целиком собранный из переменных
@@ -48,7 +48,7 @@ from codegraph.extractors.http_client_ext import (
 )
 from codegraph.extractors.kafka_ext import _ClassBaseToken, _scan_class_bases
 from codegraph.parsing.consts import ConstTable, resolve_arg
-from codegraph.parsing.facts import CallFact, DefFact
+from codegraph.parsing.facts import ArgFact, DefFact
 
 _CLIENT_GLOB = "*Client"
 
@@ -143,10 +143,8 @@ def _consumer_gaps(
 _LITERAL_SEGMENT = re.compile(r"/[^/{]")
 
 
-def _path_arg(call: CallFact, consts: ConstTable) -> str | None:
-    for arg in call.args:
-        if not (arg.index == 0 and arg.keyword is None) and arg.keyword not in ("url", "path"):
-            continue
+def _first_path(args: list[ArgFact], consts: ConstTable) -> str | None:
+    for arg in args:
         path, _ = _resolve_path(resolve_arg(arg, consts))
         if path is not None and path.startswith("/") and _LITERAL_SEGMENT.search(path):
             return path
@@ -162,7 +160,7 @@ def _http_evidence(
             continue
         for dec_text in method.decorators:
             call = _mini_call(dec_text)
-            path = _path_arg(call, consts) if call is not None else None
+            path = _first_path(call.args, consts) if call is not None else None
             if path is not None:
                 return f"@{call.callee_name}({path!r})", True
     for call in ctx.facts.calls:
@@ -171,7 +169,9 @@ def _http_evidence(
         hit = _enclosing_method_and_class(defs_by_index, call)
         if hit is None or hit[1] is not cls:
             continue
-        path = _path_arg(call, consts)
+        # не все аргументы: в `cache.get(key, "/tmp/cache")` путь -- значение по умолчанию
+        url_args = [a for a in call.args if a.index == 0 or a.keyword in ("url", "path")]
+        path = _first_path(url_args, consts)
         if path is not None:
             return f".{call.callee_name}({path!r})", False
     return None

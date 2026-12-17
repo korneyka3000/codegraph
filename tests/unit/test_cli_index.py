@@ -521,6 +521,18 @@ def test_aborted_incremental_run_on_changed_file_forces_full_next_time(tmp_path,
     _next_incremental_run_is_full(root, monkeypatch)
 
 
+def test_aborted_run_after_config_change_drops_the_old_fingerprint(tmp_path, monkeypatch):
+    """Файлы те же, сменился только конфиг: вернув его назад, нельзя попасть в skip."""
+    root = _write_workspace(tmp_path)
+    _seed_baseline(root, fingerprint="previous-config")
+    _patch_common(monkeypatch, _aborting_analyze_fake(), _chunk_embed_spy([]))
+    assert runner.invoke(app, ["index", str(root), "--incremental"]).exit_code != 0
+
+    staging = Staging(root / ".codegraph" / "staging.db")
+    assert staging.get_meta("svc_fingerprint:svc0") == ""
+    staging.close()
+
+
 def test_skip_eligible_service_keeps_its_fingerprint_when_analyze_raises(tmp_path, monkeypatch):
     root = _write_workspace(tmp_path)
     _seed_baseline(root)

@@ -167,6 +167,27 @@ class DocsClient:
     assert gap["hint"] == "idiom d covers this class but gave no http_call"
 
 
+@pytest.mark.parametrize("decorator", [
+    '@endpoint("GET", "/docs/{id}")',  # идиома поддерживает это через route_from.arg
+    '@path_template(template="/docs/{id}")',
+])
+def test_decorator_path_is_found_in_any_argument(tmp_path, decorator):
+    svc = _service(
+        tmp_path, f"class DocClient:\n    {decorator}\n    async def get(self, id):\n        pass\n"
+    )
+    [gap] = _gaps(tmp_path, svc, None)
+    assert gap["class_name"] == "DocClient"
+    assert "'/docs/{id}'" in gap["evidence"]
+
+
+def test_typevar_name_inside_event_name_does_not_hide_the_consumer(tmp_path):
+    svc = _service(tmp_path, (
+        "from typing import TypeVar\nfrom lib import BaseConsumer\n\nEvent = TypeVar('Event')\n\n\n"
+        "class A(BaseConsumer[DocEvent]):\n    pass\n"
+    ))
+    assert [g["class_name"] for g in _gaps(tmp_path, svc, None)] == ["A"]
+
+
 # -- ложные срабатывания --
 
 
