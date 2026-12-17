@@ -163,6 +163,12 @@ def _print_coverage(coverage: dict, console: Console) -> None:
             "shown once, check the idioms of these services[/]",
             soft_wrap=True,
         )
+    if coverage.get("baseline_missing"):
+        console.print(
+            "[yellow]previous report has no per-service counts: "
+            "drops were not checked this run[/]",
+            soft_wrap=True,
+        )
     unchecked = coverage.get("unchecked", [])
     if unchecked:
         console.print(

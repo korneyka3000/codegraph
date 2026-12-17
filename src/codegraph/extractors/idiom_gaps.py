@@ -10,16 +10,26 @@
 нашлись только сверкой со старыми отчётами.
 
 Признаки намеренно узкие -- ложное предупреждение на каждом прогоне хуже пропуска:
-  - консьюмер: база `<...Consumer...>[...]`. База без generic-аргумента сюда не входит,
-    её считает consumer_base_class_no_generic. TypeVar этого же файла в аргументе --
+  - консьюмер: база `<...Consumer...>[...]`. База без generic-аргумента сюда не входит
+    (если идиома уже называет такую базу, её считает consumer_base_class_no_generic; без
+    идиомы такой класс не виден нигде). TypeVar этого же файла в аргументе --
     промежуточная база, не консьюмер.
   - HTTP-клиент: класс `*Client` и путь, начинающийся с "/" и содержащий литеральный
-    сегмент (не только переменные), в декораторе метода или в аргументе
-    get/post/put/delete/patch.
-Известные промахи: `session.get(url)`, где url -- переменная, и путь, целиком собранный из
-переменных (`get(f"{base}/{key}")`), неотличимы от `cache.get(key)` и пробелом не считаются.
-Известное ложное срабатывание: TypeVar, импортированный из другого модуля, не распознаётся,
-поэтому промежуточная generic-база с ним попадёт в отчёт.
+    сегмент (не только переменные), в декораторе метода или в аргументе 0 (либо `url=`,
+    `path=`) get/post/put/delete/patch.
+
+Известные промахи:
+  - `session.get(url)` с переменной и путь, целиком собранный из переменных
+    (`get(f"{base}/{key}")`): неотличимы от `cache.get(key)`;
+  - частично покрытый класс: один метод дал http_call, остальные нет;
+  - промежуточная generic-база, в имени которой нет "Consumer";
+  - маршрут из импортированной константы; `session.request("GET", ...)`;
+  - клиенты, чьё имя не `*Client`.
+Известные ложные срабатывания:
+  - TypeVar, импортированный из другого модуля, не распознаётся: промежуточная generic-база
+    с ним попадёт в отчёт; так же PEP 695 `class X[T](BaseConsumer[T])`;
+  - handler-класс dispatch_dict, зарегистрированный из другого файла;
+  - тестовые классы, если tests не исключены из индекса.
 """
 
 from __future__ import annotations
@@ -94,6 +104,11 @@ def _consumer_hint(
     return "idiom names this base but gave no CONSUMES: check base_class and generic_arg"
 
 
+def _mentions(text: str, names: set[str]) -> bool:
+    """Любое из имён -- целое слово в тексте generic-аргумента (`Envelope[T]` упоминает T)."""
+    return any(re.search(rf"\b{re.escape(n)}\b", text) for n in names)
+
+
 def _consumer_gaps(
     ctx: FileContext, classes: list[DefFact], idioms: ServiceIdioms, covered: set[int],
 ) -> list[dict]:
@@ -111,7 +126,7 @@ def _consumer_gaps(
             (
                 t for t in base_tokens.get((cls.name_start_byte, cls.name_end_byte), [])
                 if t.is_subscript and "Consumer" in t.name_text
-                and not typevars & set(t.generic_arg_texts)
+                and not any(_mentions(text, typevars) for text in t.generic_arg_texts)
             ),
             None,
         )
@@ -130,6 +145,8 @@ _LITERAL_SEGMENT = re.compile(r"/[^/{]")
 
 def _path_arg(call: CallFact, consts: ConstTable) -> str | None:
     for arg in call.args:
+        if not (arg.index == 0 and arg.keyword is None) and arg.keyword not in ("url", "path"):
+            continue
         path, _ = _resolve_path(resolve_arg(arg, consts))
         if path is not None and path.startswith("/") and _LITERAL_SEGMENT.search(path):
             return path

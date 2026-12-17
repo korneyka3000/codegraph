@@ -17,13 +17,16 @@ _KINDS = ("http_call", "consumes_kafka", "consumes_signal", "produces")
 
 
 def load_previous_report(path: Path) -> dict | None:
-    """report.json прошлого прогона; None, если файла нет или он нечитаем -- сравнивать
-    не с чем, а индексация из-за диагностики падать не должна."""
+    """report.json прошлого прогона. None -- только если файла нет (первый прогон).
+    Нечитаемый, битый или не-dict файл даёт {}: отчёт был, но сравнивать не с чем, и
+    build_coverage скажет об этом (baseline_missing); падать индексация не должна."""
+    if not path.exists():
+        return None
     try:
         report = json.loads(path.read_text())
     except (OSError, ValueError):
-        return None
-    return report if isinstance(report, dict) else None
+        return {}
+    return report if isinstance(report, dict) else {}
 
 
 def _previous_counts(previous: dict | None) -> dict[str, dict[str, int]]:
@@ -46,7 +49,8 @@ def _previous_counts(previous: dict | None) -> dict[str, dict[str, int]]:
 def build_coverage(staging: Staging, services: list[str], previous: dict | None) -> dict:
     """counts -- по каждому сервису воркспейса; regressions -- что упало против previous;
     gaps -- claims idiom_gap; unchecked -- сервисы, чей staging собран до появления
-    проверки пробелов (пустой gaps для них ничего не значит)."""
+    проверки пробелов (пустой gaps для них ничего не значит); baseline_missing -- прошлый
+    отчёт есть, но чисел в нём нет (падение в этот раз не проверялось)."""
     staged = staging.link_counts()
     counts = {s: {k: staged.get(s, {}).get(k, 0) for k in _KINDS} for s in services}
     before = _previous_counts(previous)
@@ -67,4 +71,5 @@ def build_coverage(staging: Staging, services: list[str], previous: dict | None)
     unchecked = [s for s in services if staging.get_meta(gaps_checked_key(s)) is None]
     return {
         "counts": counts, "regressions": regressions, "gaps": gaps, "unchecked": unchecked,
+        "baseline_missing": previous is not None and not before,
     }

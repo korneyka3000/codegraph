@@ -84,6 +84,27 @@ def test_report_without_coverage_section_gives_no_regressions(staging):
     assert build_coverage(staging, ["a"], {"totals": {}})["regressions"] == []
 
 
+@pytest.mark.parametrize("previous, missing", [
+    (None, False),  # первый прогон: сравнивать не с чем, и это нормально
+    ({}, True),
+    ({"totals": {}}, True),
+    ({"coverage": {"counts": None}}, True),
+    ({"coverage": {"counts": {"a": {"http_call": 1}}}}, False),
+])
+def test_baseline_missing_only_when_a_report_exists_without_counts(staging, previous, missing):
+    assert build_coverage(staging, ["a"], previous)["baseline_missing"] is missing
+
+
+def test_gaps_are_sorted_by_service_file_and_line_number(staging):
+    for line in (10, 2):
+        staging.add_claims("a", "app/b.py", "idiom_gap", [{**GAP, "line": line}])
+    staging.add_claims("a", "app/a.py", "idiom_gap", [{**GAP, "line": 5}])
+    gaps = build_coverage(staging, ["a", "b"], None)["gaps"]
+    assert [(g["file"], g["line"]) for g in gaps] == [
+        ("app/a.py", 5), ("app/b.py", 2), ("app/b.py", 10),
+    ]
+
+
 def test_gaps_are_flattened_and_limited_to_workspace_services(staging):
     staging.add_claims("a", "app/b.py", "idiom_gap", [GAP])
     staging.add_claims("gone", "app/b.py", "idiom_gap", [GAP])
@@ -92,12 +113,15 @@ def test_gaps_are_flattened_and_limited_to_workspace_services(staging):
     ]
 
 
-@pytest.mark.parametrize("content", [None, "{broken", "[]"])
-def test_load_previous_report_tolerates_missing_or_broken_file(tmp_path, content):
+def test_load_previous_report_is_none_only_when_file_is_missing(tmp_path):
+    assert load_previous_report(tmp_path / "report.json") is None
+
+
+@pytest.mark.parametrize("content", ["{broken", "[]"])
+def test_load_previous_report_gives_empty_dict_for_unusable_file(tmp_path, content):
     path = tmp_path / "report.json"
-    if content is not None:
-        path.write_text(content)
-    assert load_previous_report(path) is None
+    path.write_text(content)
+    assert load_previous_report(path) == {}
 
 
 def test_load_previous_report_reads_dict(tmp_path):
@@ -116,7 +140,10 @@ def _printed(coverage: dict | None) -> str:
 
 
 def _coverage(**over) -> dict:
-    return {"counts": {}, "regressions": [], "gaps": [], "unchecked": [], **over}
+    return {
+        "counts": {}, "regressions": [], "gaps": [], "unchecked": [],
+        "baseline_missing": False, **over,
+    }
 
 
 def test_build_report_coverage_is_additive():
@@ -164,3 +191,8 @@ def test_print_report_names_unchecked_services():
 ])
 def test_malformed_previous_report_gives_no_regressions(staging, previous):
     assert build_coverage(staging, ["a", "b"], previous)["regressions"] == []
+
+
+def test_print_report_says_when_there_was_no_baseline_to_compare_with():
+    out = _printed(_coverage(baseline_missing=True))
+    assert "previous report has no per-service counts: drops were not checked this run" in out

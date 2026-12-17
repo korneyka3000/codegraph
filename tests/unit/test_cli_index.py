@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
 from typer.testing import CliRunner
 
 from codegraph.cli import app
@@ -451,3 +452,88 @@ def test_index_compares_counts_with_previous_report(tmp_path, monkeypatch):
         {"service": "svc0", "kind": "http_call", "before": 9, "after": 0},
     ]
     assert coverage["counts"]["svc0"]["http_call"] == 0
+
+
+def test_index_without_any_previous_report_is_silent_about_baseline(tmp_path, monkeypatch):
+    root = _write_workspace(tmp_path)
+    _patch_common(monkeypatch, _old_shaped_analyze_fake(), _chunk_embed_spy([]))
+    result = runner.invoke(app, ["index", str(root), "--no-embed"])
+    assert result.exit_code == 0, result.output
+    assert "no per-service counts" not in result.output
+
+
+@pytest.mark.parametrize("content", ["{broken", "{}"])
+def test_index_names_an_unusable_previous_report(tmp_path, monkeypatch, content):
+    root = _write_workspace(tmp_path)
+    report_path = root / ".codegraph" / "report.json"
+    report_path.parent.mkdir(parents=True)
+    report_path.write_text(content)
+    _patch_common(monkeypatch, _old_shaped_analyze_fake(), _chunk_embed_spy([]))
+    result = runner.invoke(app, ["index", str(root), "--no-embed"])
+    assert result.exit_code == 0, result.output
+    assert "previous report has no per-service counts" in result.output
+    assert "counts" in json.loads(report_path.read_text())["coverage"]
+
+
+# -- M13 fix wave 2: an aborted run must not leave a skip-eligible fingerprint behind --
+
+
+# click превращает KeyboardInterrupt в Abort: прерванный прогон = ненулевой exit_code.
+
+
+def _aborting_analyze_fake():
+    """Like the real analyze_service on a full path: begin_service wipes and add_files
+    stages the NEW tree (committed immediately), then the run is interrupted."""
+    def fn(
+        svc, staging, cache_dir, runner=None, active_idioms=frozenset(), idioms=None,
+        incremental=False, prior_delta=None, fingerprint_ok=True,
+    ):
+        scanned, _ = scan_service(svc.path, svc.exclude)
+        staging.add_files(svc.name, scanned)
+        raise KeyboardInterrupt
+    return fn
+
+
+def _next_incremental_run_is_full(root, monkeypatch):
+    recorded: list[dict] = []
+    _patch_common(
+        monkeypatch, _analyze_spy({"svc0": _FULL_REPORT}, recorded), _chunk_embed_spy([]),
+    )
+    result = runner.invoke(app, ["index", str(root), "--incremental"])
+    assert result.exit_code == 0, result.output
+    assert recorded[0]["incremental"] is False
+    assert recorded[0]["fingerprint_ok"] is False
+
+
+def test_aborted_plain_run_after_a_good_run_forces_full_next_time(tmp_path, monkeypatch):
+    root = _write_workspace(tmp_path)
+    _seed_baseline(root)  # хороший прогон: файлы и настоящий fingerprint
+    _patch_common(monkeypatch, _aborting_analyze_fake(), _chunk_embed_spy([]))
+    assert runner.invoke(app, ["index", str(root)]).exit_code != 0
+    _next_incremental_run_is_full(root, monkeypatch)
+
+
+def test_aborted_incremental_run_on_changed_file_forces_full_next_time(tmp_path, monkeypatch):
+    root = _write_workspace(tmp_path)
+    _seed_baseline(root, mutate_main=True)
+    _patch_common(monkeypatch, _aborting_analyze_fake(), _chunk_embed_spy([]))
+    assert runner.invoke(app, ["index", str(root), "--incremental"]).exit_code != 0
+    _next_incremental_run_is_full(root, monkeypatch)
+
+
+def test_skip_eligible_service_keeps_its_fingerprint_when_analyze_raises(tmp_path, monkeypatch):
+    root = _write_workspace(tmp_path)
+    _seed_baseline(root)
+    staging = Staging(root / ".codegraph" / "staging.db")
+    before = staging.get_meta("svc_fingerprint:svc0")
+    staging.close()
+
+    def raising(svc, staging, cache_dir, **kwargs):
+        raise KeyboardInterrupt
+
+    _patch_common(monkeypatch, raising, _chunk_embed_spy([]))
+    assert runner.invoke(app, ["index", str(root), "--incremental"]).exit_code != 0
+
+    staging = Staging(root / ".codegraph" / "staging.db")
+    assert staging.get_meta("svc_fingerprint:svc0") == before
+    staging.close()

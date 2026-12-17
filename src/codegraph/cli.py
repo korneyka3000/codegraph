@@ -372,6 +372,13 @@ def _analyze_services(
          instead for a degraded report -- never equal to a real fingerprint, so the
          next run's `fp_ok` always fails, forcing "full" (retrying scip) until a
          clean run finally succeeds.
+      4a. BEFORE every analyze_service call that will not skip, the stored fingerprint
+         is overwritten with `""` (the write in point 4 restores the real value after
+         the call). begin_service/add_files commit immediately, so a run aborted midway
+         would otherwise leave the OLD fingerprint next to a fresh partial snapshot: the
+         next --incremental would see a matching fingerprint and an empty delta and skip
+         a half-wiped service, reporting it as checked and clean. A call skips exactly
+         when fp_ok and delta.empty, and that path still does zero staging writes.
       5. `changed_files[svc.name]`, keyed off `report["mode"]` (regardless of which
          branch above produced it): "skipped" -> key absent entirely (not an empty
          set -- see `run_chunk_embed`'s own module docstring: an ABSENT key skips its
@@ -391,6 +398,7 @@ def _analyze_services(
         idioms = effective_idioms(cfg, svc)
 
         if not incremental:
+            staging.set_meta(_svc_fingerprint_key(svc.name), "")
             report = analyze_service(
                 svc, staging, cache_dir, active_idioms=active_idioms, idioms=idioms,
             )
@@ -408,6 +416,8 @@ def _analyze_services(
         stored_fp = staging.get_meta(_svc_fingerprint_key(svc.name))
         fp_ok = stored_fp == fp
 
+        if not (fp_ok and delta.empty):
+            staging.set_meta(_svc_fingerprint_key(svc.name), "")
         if fp_ok:
             report = analyze_service(
                 svc, staging, cache_dir, active_idioms=active_idioms, idioms=idioms,

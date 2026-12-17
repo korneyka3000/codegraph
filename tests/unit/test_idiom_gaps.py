@@ -18,6 +18,8 @@ from codegraph.config.models import (
 )
 from codegraph.extractors.idiom_gaps import gaps_checked_key
 from codegraph.pipeline.analyze import analyze_service
+from codegraph.pipeline.diff import service_delta
+from codegraph.pipeline.scan import scan_service
 from codegraph.resolvers.scip import scip_pb2
 from codegraph.resolvers.scip.runner import ScipRunError, ScipRunResult
 from codegraph.stores.staging import Staging
@@ -176,12 +178,18 @@ class DocsClient:
     # путь не начинается с "/": литеральный сегмент есть только дальше
     "class CacheClient:\n    def read(self, p, k):\n"
     "        return self._cache.get(f'{p}:{k}/meta')\n",
+    # путь только во втором позиционном аргументе: это default, а не маршрут
+    "class CacheClient:\n    def read(self, k):\n        return self._cache.get(k, '/tmp/cache')\n",
+    # TypeVar внутри вложенного generic-аргумента
+    "from typing import TypeVar\nfrom lib import BaseConsumer\n\nT = TypeVar('T')\n\n\n"
+    "class LocalConsumer(BaseConsumer[Envelope[T]]):\n    pass\n",
     # путь целиком из переменных: ни одного литерального сегмента
     "class CacheClient:\n    def read(self, key):\n"
     "        return self._redis.get(f\"{self._prefix}/{key}\")\n",
     # HTTP-подобный вызов вне *Client
     "class Loader:\n    def read(self):\n        return self._s.get('/documents')\n",
-    # консьюмер без generic-аргумента -- его считает consumer_base_class_no_generic
+    # консьюмер без generic-аргумента: не наш признак (имя базы в идиоме -- тогда его
+    # считает consumer_base_class_no_generic; без идиомы он нигде не виден)
     "from lib import BaseConsumer\n\n\nclass A(BaseConsumer):\n    pass\n",
     # промежуточная generic-база
     "from typing import TypeVar\nfrom lib import BaseConsumer\n\nT = TypeVar('T')\n\n\n"
@@ -243,3 +251,34 @@ def test_gaps_create_no_edges_or_nodes(tmp_path, monkeypatch):
     assert sorted(with_gaps.iter_nodes(), key=lambda n: n.id) == sorted(
         without.iter_nodes(), key=lambda n: n.id)
     assert sorted(with_gaps.iter_edges(), key=repr) == sorted(without.iter_edges(), key=repr)
+
+
+def test_idiom_of_the_other_mode_does_not_count_as_covering(tmp_path):
+    """route_from-идиома покрывает тот же файл и класс, но у verb-клиента путь в вызове."""
+    svc = _service(tmp_path, _VERB_CLIENT)
+    idioms = ServiceIdioms(http_clients=[HttpClientIdiom(
+        name="deco", file_glob="**/clients/*.py", base_url={"env": "X_URL"},
+        route_from={"decorator": "path_template", "arg": 0},
+        call="driver.fetch", verb_from={"request_ctor": "Request", "enum": "Method"},
+    )])
+    [gap] = _gaps(tmp_path, svc, idioms)
+    assert gap["hint"] == "no http_clients idiom without route_from covers this file and class"
+
+
+def test_gap_claims_survive_a_skipped_run(tmp_path):
+    svc = _service(
+        tmp_path, "from lib import BaseConsumer\n\n\nclass A(BaseConsumer[int]):\n    pass\n"
+    )
+    st = Staging(tmp_path / "s.db")
+    cache = tmp_path / "cache"
+    analyze_service(svc, st, cache, runner=_EmptyIndexRunner())
+    delta = service_delta(
+        dict(st.files_for_service("svc")), scan_service(svc.path, svc.exclude)[0],
+    )
+    assert delta.empty
+    report = analyze_service(
+        svc, st, cache, runner=_EmptyIndexRunner(),
+        incremental=True, prior_delta=delta, fingerprint_ok=True,
+    )
+    assert report["mode"] == "skipped"
+    assert [g["class_name"] for g in st.claims_for("idiom_gap", "svc")] == ["A"]
