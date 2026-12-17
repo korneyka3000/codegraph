@@ -93,10 +93,12 @@ class GraphQuery:
         store_factory: Callable[[], GraphStore],
         service_paths: dict[str, Path],
         embedder_factory: Callable[[], Embedder | None] | None = None,
+        unreachable_hint: str = "",
     ) -> None:
         self.store_factory = store_factory
         self.service_paths = service_paths
         self.embedder_factory = embedder_factory
+        self.unreachable_hint = unreachable_hint  # см. connection.store_error_text
         self._embedder: Embedder | None = None
 
     def _get_embedder(self) -> Embedder | None:
@@ -128,14 +130,14 @@ class GraphQuery:
             store = self.store_factory()
             return store.stats()
         except (StoreError, StoreUnavailable) as e:
-            return {"error": store_error_text(e)}
+            return {"error": store_error_text(e, self.unreachable_hint)}
 
     def get_source(self, node_id: str, context_lines: int = 0) -> dict:
         try:
             store = self.store_factory()
             nodes = store.get_nodes([node_id])
         except (StoreError, StoreUnavailable) as e:
-            return {"error": store_error_text(e)}
+            return {"error": store_error_text(e, self.unreachable_hint)}
 
         if not nodes:
             return {"error": f"node not found: {node_id}"}
@@ -260,7 +262,7 @@ class GraphQuery:
                     break
             return {"nodes": list(nodes_by_id.values()), "hops": hops, "truncated": truncated}
         except (StoreError, StoreUnavailable) as e:
-            return {"error": store_error_text(e)}
+            return {"error": store_error_text(e, self.unreachable_hint)}
 
     def who_calls(self, node_id: str, transitive: bool = False, max_depth: int = 3) -> dict:
         """Callers of node_id over CALLS in-edges: direct only (transitive=False,
@@ -355,7 +357,7 @@ class GraphQuery:
                     callers.append(node_dict)
             return {"callers": callers, "truncated": truncated}
         except (StoreError, StoreUnavailable) as e:
-            return {"error": store_error_text(e)}
+            return {"error": store_error_text(e, self.unreachable_hint)}
 
     def trace_process(
         self,
@@ -391,7 +393,7 @@ class GraphQuery:
                 store, entrypoint_id, max_segments, min_confidence, compact=compact
             )
         except (StoreError, StoreUnavailable) as e:
-            return {"error": store_error_text(e)}
+            return {"error": store_error_text(e, self.unreachable_hint)}
         if "error" in result or not include_source:
             return result
         self._attach_sources(result)
@@ -431,7 +433,7 @@ class GraphQuery:
             store = self.store_factory()
             return traverse.find_paths(store, from_id, to_id, max_hops, edge_types)
         except (StoreError, StoreUnavailable) as e:
-            return {"error": store_error_text(e)}
+            return {"error": store_error_text(e, self.unreachable_hint)}
 
     def list_processes(self) -> dict:
         """BusinessProcess-узлы графа, отсортированные по id (детерминизм --
@@ -442,7 +444,7 @@ class GraphQuery:
             store = self.store_factory()
             nodes = store.get_nodes_by_kind(_BUSINESS_PROCESS_KIND)
         except (StoreError, StoreUnavailable) as e:
-            return {"error": store_error_text(e)}
+            return {"error": store_error_text(e, self.unreachable_hint)}
         return {"processes": sorted(nodes, key=lambda n: n.get("id") or "")}
 
     def find_entrypoint(
@@ -463,7 +465,7 @@ class GraphQuery:
             embedder = self._get_embedder()
             return retrieval.find_entrypoint(store, embedder, query, k=k, kinds=kinds)
         except (StoreError, StoreUnavailable) as e:
-            return {"error": store_error_text(e)}
+            return {"error": store_error_text(e, self.unreachable_hint)}
 
     def search_code(
         self,
@@ -497,7 +499,7 @@ class GraphQuery:
                 store, embedder, query, k=k, service=service, mode=mode, exact=exact
             )
         except (StoreError, StoreUnavailable) as e:
-            return {"error": store_error_text(e)}
+            return {"error": store_error_text(e, self.unreachable_hint)}
 
     def resolve_selector(self, selector: str) -> dict:
         """M3 T2: resolves a "<service>:<METHOD> <path>" / "<service>:<dotted.name>"
@@ -538,7 +540,7 @@ class GraphQuery:
                 node = store.find_by_qualified(parsed.service, parsed.qualified)
                 node_id = node.get("id") if node else None
         except (StoreError, StoreUnavailable) as e:
-            return {"error": store_error_text(e)}
+            return {"error": store_error_text(e, self.unreachable_hint)}
         if node_id is None:
             return {"error": f"entrypoint not found for selector: {selector}"}
         return {"node_id": node_id}

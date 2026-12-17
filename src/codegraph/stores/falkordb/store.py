@@ -108,15 +108,18 @@ class FalkorStore:
     """GraphStore над одним графом FalkorDB; graph_name -- redis-ключ этого графа
     (см. swap_in() для blue/green переключения build-графа на это имя)."""
 
-    def __init__(self, cfg: FalkorDBConfig, graph_name: str) -> None:
+    def __init__(
+        self, cfg: FalkorDBConfig, graph_name: str, timeout: float | None = None
+    ) -> None:
         self.cfg = cfg
         self.graph_name = graph_name
+        self.timeout = timeout  # см. connection.connect
         self._db: FalkorDB | None = None
         self._graph = None
 
     def _connect(self) -> FalkorDB:
         if self._db is None:
-            self._db = connect(self.cfg)
+            self._db = connect(self.cfg, self.timeout)
         return self._db
 
     @property

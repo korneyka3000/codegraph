@@ -63,7 +63,7 @@ from codegraph.stores.staging import Staging
 # why only this one actually works).
 warnings.filterwarnings("ignore", category=AuthlibDeprecationWarning)
 
-from codegraph.mcp.server import build_server  # noqa: E402
+from codegraph.mcp.server import START_HINT, build_server  # noqa: E402
 
 # analyze_service/link_workspace/load_graph/FalkorStore/Staging/build_server
 # импортированы по имени (не через module-алиас) НАМЕРЕННО: юнит-тесты
@@ -875,17 +875,17 @@ def serve(
     # сессии, и после выхода процесса инструментов не будет до её конца. store_factory в
     # build_server создаёт FalkorStore на каждый вызов, поэтому базу и граф можно
     # поднять позже без перезапуска; до тех пор инструменты отвечают {"error": ...}.
-    store = FalkorStore(cfg.storage.falkordb, graph_name)
+    # Проверка здесь только ради предупреждения, поэтому она ограничена по времени и
+    # ловит всё: на порту может оказаться и не FalkorDB.
+    problem = None
     try:
-        if not store.graph_exists():
-            err_console.print(
-                f"[yellow]graph {graph_name!r} not found yet -- run 'codegraph index' "
-                "whenever ready; server is starting anyway[/]"
-            )
-    except (StoreError, StoreUnavailable) as e:
+        if not FalkorStore(cfg.storage.falkordb, graph_name, timeout=2.0).graph_exists():
+            problem = f"graph {graph_name!r} not found yet -- run 'codegraph index' whenever ready"
+    except Exception as e:
+        problem = store_error_text(e, START_HINT)
+    if problem:
         err_console.print(
-            f"[yellow]{escape(store_error_text(e))}; server is starting anyway[/]",
-            soft_wrap=True,
+            f"[yellow]{escape(problem)}; server is starting anyway[/]", soft_wrap=True
         )
     build_server(cfg, graph_name).run()
 

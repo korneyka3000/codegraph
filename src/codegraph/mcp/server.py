@@ -45,6 +45,14 @@ from codegraph.stores.falkordb.store import FalkorStore
 
 logger = logging.getLogger(__name__)
 
+# Таймаут запросов на чтение у самой базы -- 1 с (TIMEOUT в docker-compose.yml), так что
+# 10 с молчания означают неработающую базу, а не долгий запрос.
+STORE_TIMEOUT_S = 10.0
+START_HINT = (
+    "start it (`docker compose up -d` in the codegraph repo) and retry, "
+    "no server restart needed"
+)
+
 
 def _default_embedder_factory(cfg: WorkspaceConfig) -> Callable[[], Embedder | None]:
     """M3 T7 default wiring for `build_server`'s new `embedder_factory` param: lazily
@@ -108,11 +116,14 @@ def build_server(
     """
     service_paths: dict[str, Path] = {svc.name: svc.path for svc in cfg.services}
     gq = GraphQuery(
-        store_factory=lambda: FalkorStore(cfg.storage.falkordb, graph_name),
+        store_factory=lambda: FalkorStore(
+            cfg.storage.falkordb, graph_name, timeout=STORE_TIMEOUT_S
+        ),
         service_paths=service_paths,
         embedder_factory=(
             embedder_factory if embedder_factory is not None else _default_embedder_factory(cfg)
         ),
+        unreachable_hint=START_HINT,
     )
 
     mcp = FastMCP("codegraph")

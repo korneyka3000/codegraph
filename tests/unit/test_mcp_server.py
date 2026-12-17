@@ -7,12 +7,20 @@ degraded build_server вообще поднимается (serve без embedder
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import socket
 
 import pytest
+from fastmcp import Client
 
 import codegraph.mcp.server as server_mod
-from codegraph.config.models import ServiceConfig, WorkspaceConfig
+from codegraph.config.models import (
+    FalkorDBConfig,
+    ServiceConfig,
+    StorageConfig,
+    WorkspaceConfig,
+)
 from codegraph.core.errors import CodegraphError
 from codegraph.embedding.fake import FakeEmbedder
 from codegraph.query.api import GraphQuery
@@ -120,3 +128,21 @@ def test_build_server_constructs_fine_when_make_embedder_raises(tmp_path, monkey
     monkeypatch.setattr(server_mod, "make_embedder", boom)
     server = server_mod.build_server(_cfg(tmp_path), "t7-embedder-factory")
     assert server is not None  # construction itself never touched make_embedder
+
+
+def test_tool_on_a_silent_database_answers_with_the_start_hint_instead_of_hanging(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(server_mod, "STORE_TIMEOUT_S", 0.2)
+    with socket.create_server(("127.0.0.1", 0)) as silent:
+        db = FalkorDBConfig(host="127.0.0.1", port=silent.getsockname()[1])
+        cfg = _cfg(tmp_path).model_copy(update={"storage": StorageConfig(falkordb=db)})
+        server = server_mod.build_server(cfg, "g")
+
+        async def call() -> dict:
+            async with Client(server) as client:
+                return (await client.call_tool("graph_stats", {})).data
+
+        result = asyncio.run(asyncio.wait_for(call(), timeout=5))
+    assert "falkordb unreachable" in result["error"]
+    assert "docker compose up -d" in result["error"]

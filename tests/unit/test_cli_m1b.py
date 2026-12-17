@@ -10,6 +10,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+import redis.exceptions
 from typer.testing import CliRunner
 
 from codegraph.cli import app
@@ -521,7 +523,8 @@ class _FakeServeStore:
     directly (that's all inside GraphQuery, exercised by test_query_api.py and the
     falkordb-marked MCP contract test, not this module's monkeypatched CLI wiring)."""
 
-    def __init__(self, cfg, name):
+    def __init__(self, cfg, name, timeout=None):
+        assert timeout is not None  # без него молчащий порт подвесил бы старт сервера
         self.cfg = cfg
         self.name = name
 
@@ -532,11 +535,6 @@ class _FakeServeStore:
 class _FakeMissingServeStore(_FakeServeStore):
     def graph_exists(self):
         return False
-
-
-class _FakeUnreachableServeStore(_FakeServeStore):
-    def graph_exists(self):
-        raise StoreUnavailable("Connection refused")
 
 
 class _FakeServer:
@@ -598,19 +596,31 @@ def test_serve_warns_but_still_starts_when_graph_not_found(tmp_path, monkeypatch
     assert build_calls[0]["server"].run_called is True
 
 
-def test_serve_starts_without_the_database_and_warns_on_stderr_only(tmp_path, monkeypatch):
+@pytest.mark.parametrize("error", [
+    redis.exceptions.ConnectionError("Connection refused"),
+    StoreUnavailable("Connection refused"),
+    AttributeError("'int' object has no attribute 'splitlines'"),  # на порту не Redis
+])
+def test_serve_starts_without_the_database_and_warns_on_stderr_only(
+    tmp_path, monkeypatch, error
+):
     """MCP-клиент поднимает serve один раз, в начале сессии: завершись он здесь, все
     инструменты пропали бы до её конца. Базу можно запустить и позже."""
     root = _write_workspace(tmp_path, n_services=1, graph_name="wsgraph")
     build_calls: list[dict] = []
-    monkeypatch.setattr("codegraph.cli.FalkorStore", _FakeUnreachableServeStore)
+
+    class FailingStore(_FakeServeStore):
+        def graph_exists(self):
+            raise error
+
+    monkeypatch.setattr("codegraph.cli.FalkorStore", FailingStore)
     monkeypatch.setattr("codegraph.cli.build_server", _fake_build_server(build_calls))
 
     result = runner.invoke(app, ["serve", str(root)])
     assert result.exit_code == 0, result.output
     assert build_calls[0]["server"].run_called is True
-    assert "falkordb unreachable" in result.stderr
-    assert "docker compose up -d" in result.stderr
+    assert f"falkordb unreachable: {error}" in result.stderr
+    assert "server is starting anyway" in result.stderr
     assert result.stdout == ""  # stdout -- канал протокола MCP
 
 
