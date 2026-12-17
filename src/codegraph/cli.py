@@ -29,6 +29,7 @@ from codegraph.evalx.retrieval_eval import load_questions, run_questions
 from codegraph.linking.workspace import link_workspace
 from codegraph.pipeline.analyze import analyze_service
 from codegraph.pipeline.chunk_embed import run as run_chunk_embed
+from codegraph.pipeline.coverage import build_coverage, load_previous_report
 from codegraph.pipeline.diff import config_fingerprint, service_delta
 from codegraph.pipeline.load import load_graph
 from codegraph.pipeline.report import build_report, print_report, write_report
@@ -487,6 +488,8 @@ def index(
     # S8's own embedder-construction degradation (см. _make_embedder_or_warn) follows
     # the identical zero-config-friendly contract.
     codegraph_dir = _workspace_dir(cfg, target_path) / ".codegraph"
+    report_path = codegraph_dir / "report.json"
+    previous_report = load_previous_report(report_path)  # до перезаписи ниже
     # active_idioms (M2 T4): включает доменные экстракторы S5 (сейчас — fastapi/temporal)
     # по workspace-списку builtin-идиом; cfg.builtin_idioms уже провалидирован
     # load_workspace (resolve_builtins), незнакомое имя сюда не доедет.
@@ -500,6 +503,7 @@ def index(
         # derived-слоем — NEXT_SEGMENT/CALLS_HTTP/PART_OF_PROCESS). staging-only --
         # FalkorDB не трогает, поэтому без _store_guard (в отличие от load_graph ниже).
         link_report = link_workspace(cfg, staging)
+        coverage = build_coverage(staging, [s.name for s in cfg.services], previous_report)
         # M3 T6: S8 между link_workspace и load_graph — augmentation-заголовки читают
         # graph-позицию из staged рёбер (включая S7-derived), а load_graph должен
         # снапшотить staging уже вместе с чанками/эмбеддингами. --no-embed — явный,
@@ -525,8 +529,8 @@ def index(
             staging, lambda name: FalkorStore(cfg.storage.falkordb, name), graph_name
         ))
 
-    report = build_report(per_service, load_stats, link_report, chunk_report)
-    write_report(report, codegraph_dir / "report.json")
+    report = build_report(per_service, load_stats, link_report, chunk_report, coverage)
+    write_report(report, report_path)
     print_report(report, console)
     # Paid-provider notice (M3 final review; M4 T1 updated for the persistent
     # embedding cache): a local embedder is a one-time cost (the model runs on this

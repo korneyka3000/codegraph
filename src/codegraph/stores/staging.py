@@ -1176,6 +1176,28 @@ class Staging:
             ).fetchone()[0]
         return out
 
+    def link_counts(self) -> dict[str, dict[str, int]]:
+        """Кросс-сервисные находки по сервису-источнику (M13 T2): http_call (claims),
+        consumes_kafka / consumes_signal, produces (без отправки temporal-сигналов).
+        Сервис берётся из nodes по e.src, а не из origin_service: рёбра линковки (S7)
+        пишутся с пустым origin_service. Нулевые виды в dict не попадают."""
+        rows = self._db.execute(
+            "SELECT service, 'http_call', COUNT(*) FROM claims "
+            "WHERE kind='http_call' GROUP BY service "
+            "UNION ALL "
+            "SELECT n.service, CASE WHEN e.type='PRODUCES' THEN 'produces' "
+            "WHEN e.dst LIKE 'chan:temporal_signal:%' THEN 'consumes_signal' "
+            "ELSE 'consumes_kafka' END, COUNT(DISTINCT e.src || '|' || e.dst) "
+            "FROM edges e JOIN nodes n ON n.id = e.src "
+            "WHERE e.type='CONSUMES' "
+            "OR (e.type='PRODUCES' AND e.dst NOT LIKE 'chan:temporal_signal:%') "
+            "GROUP BY 1, 2"
+        )
+        out: dict[str, dict[str, int]] = {}
+        for service, kind, n in rows:
+            out.setdefault(service, {})[kind] = n
+        return out
+
     def iter_nodes(self) -> Iterator[NodeRec]:
         """roles реконструируются из labels-колонки (json [kind, *roles]) --
         labels[0] всегда == kind (см. upsert_nodes), roles == остаток списка."""

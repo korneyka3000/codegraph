@@ -429,3 +429,25 @@ def test_index_after_degraded_run_does_not_pin_skip_eligibility(tmp_path, monkey
 
     report = json.loads((root / ".codegraph" / "report.json").read_text())
     assert report["services"][0]["mode"] == "full"
+
+
+# -- M13 T2: coverage section (idiom gaps + per-service drop vs the previous report) --
+
+
+def test_index_compares_counts_with_previous_report(tmp_path, monkeypatch):
+    """Прошлый report.json читается ДО перезаписи: падение видно и в выводе, и в JSON."""
+    root = _write_workspace(tmp_path)
+    report_path = root / ".codegraph" / "report.json"
+    report_path.parent.mkdir(parents=True)
+    report_path.write_text(json.dumps({"coverage": {"counts": {"svc0": {"http_call": 9}}}}))
+    _patch_common(monkeypatch, _old_shaped_analyze_fake(), _chunk_embed_spy([]))
+
+    result = runner.invoke(app, ["index", str(root), "--no-embed"])
+
+    assert result.exit_code == 0, result.output
+    assert "svc0 http_call 9 -> 0" in result.output
+    coverage = json.loads(report_path.read_text())["coverage"]
+    assert coverage["regressions"] == [
+        {"service": "svc0", "kind": "http_call", "before": 9, "after": 0},
+    ]
+    assert coverage["counts"]["svc0"]["http_call"] == 0

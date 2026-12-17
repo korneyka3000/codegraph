@@ -49,6 +49,7 @@ def build_report(
     load_stats: dict,
     link_stats: dict | None = None,
     chunk_stats: dict | None = None,
+    coverage: dict | None = None,
 ) -> dict:
     """per_service: список dict'ов analyze_service()-report (ключ "service" включён).
     load_stats: возврат load.load_graph() (nodes_written/edges_written/
@@ -98,6 +99,8 @@ def build_report(
         report["linking"] = dict(link_stats)
     if chunk_stats is not None:
         report["chunking"] = dict(chunk_stats)
+    if coverage is not None:
+        report["coverage"] = dict(coverage)
     return report
 
 
@@ -129,6 +132,42 @@ def _mode_cell(s: dict) -> str:
     if mode == "incremental" and stale is not None:
         return f"{mode} ({stale} stale)"
     return mode
+
+
+def _print_coverage(coverage: dict, console: Console) -> None:
+    """M13 T2: каждое предупреждение называет место и что сверить. Имена классов и базы
+    -- чужой текст с квадратными скобками, поэтому escape(); soft_wrap -- чтобы строку
+    можно было скопировать целиком."""
+    gaps = coverage.get("gaps", [])
+    if gaps:
+        console.print(
+            f"[yellow]idiom gaps: {len(gaps)} class(es) look like consumers or HTTP "
+            "clients, but no idiom produced anything for them[/]",
+            soft_wrap=True,
+        )
+        for g in gaps:
+            console.print(
+                escape(
+                    f"  {g['service']} {g['file']}:{g['line']} {g['class_name']} -- "
+                    f"{g['evidence']}: {g['hint']}"
+                ),
+                soft_wrap=True, highlight=False,
+            )
+    regressions = coverage.get("regressions", [])
+    if regressions:
+        detail = ", ".join(
+            f"{r['service']} {r['kind']} {r['before']} -> {r['after']}" for r in regressions
+        )
+        console.print(
+            f"[yellow]dropped since previous report: {escape(detail)}[/]", soft_wrap=True,
+        )
+    unchecked = coverage.get("unchecked", [])
+    if unchecked:
+        console.print(
+            f"[yellow]idiom gaps not checked for {escape(', '.join(unchecked))}: "
+            "staging predates this check, run 'codegraph index' without --incremental[/]",
+            soft_wrap=True,
+        )
 
 
 def print_report(report: dict, console: Console) -> None:
@@ -251,6 +290,8 @@ def print_report(report: dict, console: Console) -> None:
             f"[yellow]temporal idiom misses: "
             f"signal_name_unresolved = {temporal_signal_name_unresolved}[/]"
         )
+
+    _print_coverage(report.get("coverage", {}), console)
 
     degraded_services = health.get("degraded_services", [])
     if degraded_services:
