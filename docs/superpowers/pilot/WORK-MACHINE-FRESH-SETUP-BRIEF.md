@@ -30,7 +30,8 @@ orders-api → kyc-worker → document-management. Тулчейн (node/npx, sci
 **Docker больше не обязателен** (Mac с Apple Silicon, macOS 15+): после `uv sync --extra local-emb`
 codegraph сам поднимает FalkorDB, если она не запущена. Переход с Docker: `docker compose down`
 (том с данными остаётся), затем `uv run codegraph load ~/kyc/ws.yaml` — граф загрузится из staging без
-переиндексации. Останетесь на Docker — задайте в `ws.yaml` `storage.falkordb.autostart: false`.
+переиндексации. Останетесь на Docker — задайте в `ws.yaml` `storage.falkordb.autostart: false`,
+иначе при остановленном контейнере codegraph поднимет свою базу и останется на ней.
 
 ## 1. Сервисы и их чекауты
 

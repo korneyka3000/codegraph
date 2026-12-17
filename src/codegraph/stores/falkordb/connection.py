@@ -13,6 +13,10 @@ class StoreUnavailable(Exception):
     pass
 
 
+class LocalStartFailed(StoreUnavailable):
+    """Своя база не поднялась; что делать, уже сказано в самом сообщении."""
+
+
 # Алиас базового класса всех ошибок redis-py (ConnectionError/TimeoutError/
 # ResponseError -- все его наследники) для потребителей вне stores/falkordb/:
 # cli ловит недоступность store через (StoreError, StoreUnavailable), не
@@ -27,8 +31,11 @@ def store_error_text(e: Exception, hint: str = "") -> str:
     not_reached = isinstance(
         e, (StoreUnavailable, redis.exceptions.ConnectionError, redis.exceptions.TimeoutError)
     ) and not isinstance(
-        # в redis-py это наследники ConnectionError, но база их прислала сама
-        e, (redis.exceptions.AuthenticationError, redis.exceptions.AuthorizationError)
+        # в redis-py ошибки доступа -- наследники ConnectionError, но база прислала их сама
+        e, (
+            LocalStartFailed,
+            redis.exceptions.AuthenticationError, redis.exceptions.AuthorizationError,
+        )
     )
     return f"falkordb unreachable: {e}" + (f" -- {hint}" if hint and not_reached else "")
 
@@ -47,7 +54,7 @@ def connect(cfg: FalkorDBConfig, timeout: float | None = None) -> FalkorDB:
             if not local_server.start_if_down(cfg):
                 raise
         except local_server.LocalServerError as e:
-            raise StoreUnavailable(str(e)) from e
+            raise LocalStartFailed(str(e)) from e
     return _client(cfg, timeout)
 
 

@@ -11,7 +11,12 @@ import pytest
 
 from codegraph.config.models import FalkorDBConfig
 from codegraph.stores.falkordb import local_server
-from codegraph.stores.falkordb.connection import StoreUnavailable, connect
+from codegraph.stores.falkordb.connection import (
+    StoreError,
+    StoreUnavailable,
+    connect,
+    store_error_text,
+)
 
 
 def _free_port() -> int:
@@ -45,7 +50,7 @@ def test_refused_local_port_starts_the_server_and_waiting_for_it_is_bounded(laun
     [cmd] = launches
     assert cmd[0] == "/pkg/bin/redis-server"
     assert cmd[cmd.index("--port") + 1] == str(port)
-    assert cmd[cmd.index("--bind") + 1] == "127.0.0.1"
+    assert cmd[-6:] == ["MAX_QUEUED_QUERIES", "25", "TIMEOUT", "1000", "RESULTSET_SIZE", "10000"]
     assert cmd[cmd.index("--dir") + 1] == str(tmp_path / str(port))
 
 
@@ -58,8 +63,10 @@ def test_server_is_not_started_for_a_foreign_host_or_when_switched_off(
     assert launches == []
 
 
-def test_server_is_not_started_when_something_already_listens(launches, silent_server):
-    with pytest.raises(Exception):  # noqa: B017
+@pytest.mark.parametrize("hold_s", [3, 0])  # молчит / сразу закрывает, как проброс порта Docker
+def test_server_is_not_started_when_something_already_listens(launches, silent_server, hold_s):
+    silent_server.hold_s = hold_s
+    with pytest.raises(StoreError):
         connect(FalkorDBConfig(port=silent_server.port), timeout=0.2)
     assert launches == []
 
@@ -84,3 +91,9 @@ def test_failed_launch_is_reported_at_once_not_after_the_full_wait(
     with pytest.raises(StoreUnavailable, match="falkordblite"):
         connect(FalkorDBConfig(port=_free_port()))
     assert time.monotonic() - started < 3
+
+
+def test_start_failure_carries_its_own_advice_not_the_general_hint(launches):
+    with pytest.raises(StoreUnavailable) as e:
+        connect(FalkorDBConfig(port=_free_port()))
+    assert "start it" not in store_error_text(e.value, "start it")

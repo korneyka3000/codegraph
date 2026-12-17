@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import importlib.util
 import logging
+import os
 import socket
 import subprocess
 import time
@@ -58,16 +59,20 @@ def start_if_down(cfg: FalkorDBConfig) -> bool:
     if binaries is None:
         return False
     data = data_dir(cfg.port)
-    log = data / "redis.log"
+    pid_file, log = data / "redis.pid", data / "redis.log"
+    deadline = time.monotonic() + START_TIMEOUT_S
     try:
         data.mkdir(parents=True, exist_ok=True)
+        pid_file.unlink(missing_ok=True)  # от прошлого запуска; см. _wait_ready
         done = subprocess.run(
             [
-                str(binaries / "redis-server"),
-                "--port", str(cfg.port), "--bind", "127.0.0.1",
+                str(binaries / "redis-server"), "--port", str(cfg.port),
+                # Оба локальных адреса: Docker открывает 0.0.0.0 и [::] поверх них без
+                # ошибки, и незанятый ::1 увёл бы `localhost` в контейнер.
+                "--bind", "127.0.0.1", "-::1",
                 "--dir", str(data), "--dbfilename", "falkordb.rdb",
                 "--save", "60 1",  # снимок не позже чем через минуту после записи
-                "--daemonize", "yes", "--logfile", str(log),
+                "--daemonize", "yes", "--pidfile", str(pid_file), "--logfile", str(log),
                 "--loadmodule", str(binaries / "falkordb.so"), *_MODULE_ARGS,
             ],
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -79,7 +84,7 @@ def start_if_down(cfg: FalkorDBConfig) -> bool:
         raise LocalServerError(
             f"FalkorDB from falkordblite exited with code {done.returncode}, see {log}"
         )
-    _wait_ready(cfg, log)
+    _wait_ready(cfg, pid_file, log, deadline)
     logger.warning(
         "started FalkorDB on port %d, data in %s; if a graph is missing there, "
         "run 'codegraph load'", cfg.port, data,
@@ -89,14 +94,23 @@ def start_if_down(cfg: FalkorDBConfig) -> bool:
 
 def stop(cfg: FalkorDBConfig) -> bool:
     """Сохраняет данные и останавливает сервер. False -- на порту никого или сервер не наш
-    (Docker, чужой Redis): его не трогаем."""
+    (Docker, чужой Redis): его не трогаем. Данные не сохранились -- сервер продолжает
+    работать, LocalServerError."""
     if cfg.host not in _LOCAL_HOSTS or _refused(cfg):
         return False
-    client = _redis(cfg, timeout=10)
-    directory = client.config_get("dir").get("dir", "")
-    if Path(directory).resolve() != data_dir(cfg.port).resolve():
+    data = data_dir(cfg.port)
+    try:
+        directory = _redis(cfg, timeout=2).config_get("dir").get("dir", "")
+    except redis.exceptions.RedisError:
+        return False  # молчит или не Redis
+    if Path(directory).resolve() != data.resolve():
         return False
-    client.shutdown(save=True)
+    try:
+        _redis(cfg, timeout=60).shutdown(save=True)
+    except redis.exceptions.RedisError as e:
+        raise LocalServerError(
+            f"FalkorDB could not save its data and keeps running, see {data / 'redis.log'}"
+        ) from e
     return True
 
 
@@ -115,18 +129,39 @@ def _refused(cfg: FalkorDBConfig) -> bool:
         return False
 
 
-def _wait_ready(cfg: FalkorDBConfig, log: Path) -> None:
-    """Ждёт ответа на PING: пока читается снимок, сервер отвечает LOADING."""
-    deadline = time.monotonic() + START_TIMEOUT_S
+def _wait_ready(cfg: FalkorDBConfig, pid_file: Path, log: Path, deadline: float) -> None:
+    """Ждёт ответа на PING. Код возврата демона всегда 0, поэтому его гибель (например, на
+    повреждённом снимке) видна только так: процесса из pid-файла уже нет, а порт свободен.
+    Порядок важен: при одновременном старте в pid-файле может стоять проигравший, но он
+    завершается, только когда порт уже занят победителем."""
     client = _redis(cfg, timeout=1)
     while True:
         try:
             client.ping()
             return
         except redis.exceptions.RedisError as e:
-            if time.monotonic() >= deadline:
+            exited = _exited(pid_file)
+            refused = _refused(cfg)
+            if exited and refused:
                 raise LocalServerError(
-                    f"FalkorDB from falkordblite did not answer in {START_TIMEOUT_S:g} s "
-                    f"({e}), see {log}"
+                    f"FalkorDB from falkordblite stopped while starting, see {log}; if its "
+                    f"snapshot is damaged, move {log.with_name('falkordb.rdb')} away and run "
+                    "'codegraph load'"
+                ) from e
+            if time.monotonic() >= deadline:
+                state = "did not start" if refused else "is still loading its data"
+                raise LocalServerError(
+                    f"FalkorDB from falkordblite {state} after {START_TIMEOUT_S:g} s, "
+                    f"retry in a minute or see {log}"
                 ) from e
         time.sleep(0.05)
+
+
+def _exited(pid_file: Path) -> bool:
+    try:
+        os.kill(int(pid_file.read_text()), 0)
+    except ProcessLookupError:
+        return True
+    except (OSError, ValueError):  # файла ещё нет или он не дописан
+        return False
+    return False

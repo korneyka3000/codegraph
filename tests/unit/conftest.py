@@ -68,6 +68,7 @@ class SilentServer:
         self._server = socket.create_server(("127.0.0.1", 0))
         self.port: int = self._server.getsockname()[1]
         self.connections = 0
+        self.hold_s: float = 3
         threading.Thread(target=self._serve, daemon=True).start()
 
     def _serve(self) -> None:
@@ -79,10 +80,9 @@ class SilentServer:
             self.connections += 1
             threading.Thread(target=self._hold, args=(conn,), daemon=True).start()
 
-    @staticmethod
-    def _hold(conn: socket.socket) -> None:
+    def _hold(self, conn: socket.socket) -> None:
         with conn:
-            time.sleep(3)
+            time.sleep(self.hold_s)
 
     def close(self) -> None:
         self._server.close()

@@ -2,17 +2,20 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 import socket
 import subprocess
 import sys
+import time
 
 import pytest
+import redis
 from falkordb import FalkorDB
 
 from codegraph.config.models import FalkorDBConfig
 from codegraph.stores.falkordb import local_server
-from codegraph.stores.falkordb.connection import connect
+from codegraph.stores.falkordb.connection import StoreUnavailable, connect
 
 _real_bin_dir = local_server.bin_dir  # до подмены в tests/conftest.py
 
@@ -37,7 +40,9 @@ def cfg(tmp_path, monkeypatch):
         port = s.getsockname()[1]
     cfg = FalkorDBConfig(port=port)
     yield cfg
-    local_server.stop(cfg)
+    # не через stop(): он здесь под проверкой. Порт случайный -- кроме нашего, там никого
+    with contextlib.suppress(redis.exceptions.ConnectionError):
+        redis.Redis(host="127.0.0.1", port=port, retry=None).shutdown(nosave=True)
 
 
 def _values(cfg: FalkorDBConfig) -> list[int]:
@@ -73,3 +78,23 @@ def test_stop_leaves_a_foreign_server_alone(cfg, tmp_path, monkeypatch):
         m.setattr(local_server, "data_dir", lambda port: tmp_path / "other")
         assert local_server.stop(cfg) is False
     assert FalkorDB(port=cfg.port).list_graphs() == []  # всё ещё отвечает
+
+
+def test_damaged_snapshot_fails_at_once_and_says_what_to_do(cfg):
+    data = local_server.data_dir(cfg.port)
+    data.mkdir(parents=True)
+    (data / "falkordb.rdb").write_bytes(b"garbage")
+    started = time.monotonic()
+    with pytest.raises(StoreUnavailable, match="codegraph load"):
+        connect(cfg)
+    assert time.monotonic() - started < 5  # а не START_TIMEOUT_S
+    assert (data / "falkordb.rdb").read_bytes() == b"garbage"
+
+
+def test_codegraph_keeps_using_its_server_when_docker_takes_the_wildcard_address(cfg):
+    """Docker открывает 0.0.0.0 и [::] поверх занятых локальных адресов, без ошибки."""
+    connect(cfg).select_graph("g").query("CREATE (:N {i: 1})")
+    with socket.create_server(("::", cfg.port), family=socket.AF_INET6, dualstack_ipv6=True):
+        assert cfg.host == "localhost"  # сначала ведёт на ::1
+        assert _values(cfg) == [1]
+        assert local_server.stop(cfg) is True

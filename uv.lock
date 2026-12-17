@@ -410,7 +410,7 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "falkordb" },
-    { name = "falkordblite", marker = "python_full_version < '3.15' and platform_machine == 'arm64' and sys_platform == 'darwin'" },
+    { name = "falkordblite", marker = "python_full_version < '3.15' and platform_machine == 'arm64' and platform_release >= '24' and sys_platform == 'darwin'" },
     { name = "fastmcp" },
     { name = "pathspec" },
     { name = "protobuf" },
@@ -444,7 +444,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "falkordb", specifier = ">=1.0.10" },
-    { name = "falkordblite", marker = "python_full_version < '3.15' and platform_machine == 'arm64' and sys_platform == 'darwin'", specifier = "==0.10.0" },
+    { name = "falkordblite", marker = "python_full_version < '3.15' and platform_machine == 'arm64' and platform_release >= '24' and sys_platform == 'darwin'", specifier = "==0.10.0" },
     { name = "fastmcp", specifier = ">=2.14,<3" },
     { name = "openai", marker = "extra == 'openai'", specifier = ">=2.45.0" },
     { name = "pathspec", specifier = ">=0.12" },

@@ -914,7 +914,12 @@ def db_stop(
     from codegraph.stores.falkordb import local_server
 
     cfg = _load(target if target is not None else Path.cwd()).storage.falkordb
-    if _store_guard(lambda: local_server.stop(cfg)):
+    try:
+        stopped = local_server.stop(cfg)
+    except local_server.LocalServerError as e:
+        console.print(f"[red]{escape(str(e))}[/]")
+        raise typer.Exit(1) from e
+    if stopped:
         console.print(f"FalkorDB on port {cfg.port} stopped, data saved")
     else:
         console.print(f"nothing to stop: no FalkorDB started by codegraph on port {cfg.port}")
