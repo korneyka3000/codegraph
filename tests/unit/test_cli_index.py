@@ -23,9 +23,12 @@ from typer.testing import CliRunner
 
 from codegraph.cli import app
 from codegraph.config.loader import effective_idioms, load_workspace
+from codegraph.pipeline.analyze import analyze_service
 from codegraph.pipeline.diff import config_fingerprint
 from codegraph.pipeline.scan import scan_service
-from codegraph.stores.staging import Staging
+from codegraph.resolvers.scip import scip_pb2
+from codegraph.resolvers.scip.runner import ScipRunResult
+from codegraph.stores.staging import ChunkRow, Staging
 
 runner = CliRunner()
 
@@ -549,3 +552,176 @@ def test_skip_eligible_service_keeps_its_fingerprint_when_analyze_raises(tmp_pat
     staging = Staging(root / ".codegraph" / "staging.db")
     assert staging.get_meta("svc_fingerprint:svc0") == before
     staging.close()
+
+
+# -- M13: обрыв между анализом и S8 не должен оставлять сервис без чанков --
+
+
+class _EmptyIndexScipRunner:
+    """Валидный пустой SCIP-индекс: анализ идёт НЕ-деградированной веткой. С деградацией
+    дефект не виден -- там вместо fingerprint и так пишется пустая строка."""
+
+    def run(self, service_name, service_path, venv, cache_dir, tree_hash):
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        out = cache_dir / f"{service_name}-{tree_hash}.scip"
+        out.write_bytes(scip_pb2.Index().SerializeToString())
+        return ScipRunResult(scip_path=out, from_cache=False)
+
+
+def _write_two_services(root: Path) -> Path:
+    for name in ("svc0", "svc1"):
+        app_dir = root / name / "app"
+        app_dir.mkdir(parents=True)
+        (app_dir / "__init__.py").write_text("")
+        (app_dir / "main.py").write_text("def f():\n    return 1\n")
+        (app_dir / "other.py").write_text("def g():\n    return 2\n")
+        (app_dir / "gone.py").write_text("def h():\n    return 3\n")
+    (root / "codegraph.yaml").write_text(
+        "version: 1\ngraph_name: wsgraph\nservices:\n"
+        "  - name: svc0\n    path: ./svc0\n"
+        "  - name: svc1\n    path: ./svc1\n"
+    )
+    return root
+
+
+def _edit_svc0(root: Path) -> None:
+    app_dir = root / "svc0" / "app"
+    (app_dir / "main.py").write_text("def f():\n    return 10\n\n\ndef f2():\n    return 11\n")
+    (app_dir / "added.py").write_text("def k():\n    return 4\n")
+    (app_dir / "gone.py").unlink()
+
+
+def _patch_only_externals(monkeypatch):
+    """Анализ, S7 и S8 настоящие; подменены только scip-python и FalkorDB (эмбеддер
+    подменяет conftest.py)."""
+    monkeypatch.setattr("codegraph.pipeline.analyze.ScipRunner", _EmptyIndexScipRunner)
+    monkeypatch.setattr("codegraph.cli.load_graph", _fake_load_graph)
+    monkeypatch.setattr("codegraph.cli.FalkorStore", _FakeFalkorStore)
+
+
+def _index(root: Path, *flags: str) -> dict:
+    result = runner.invoke(app, ["index", str(root), *flags])
+    assert result.exit_code == 0, result.output
+    return json.loads((root / ".codegraph" / "report.json").read_text())
+
+
+def _interrupt(*args, **kwargs):
+    raise KeyboardInterrupt
+
+
+def _interrupted_index(root: Path, stage: str, *flags: str) -> None:
+    """Прогон, прерванный ПОСЛЕ анализа svc0 и ДО S8."""
+    with pytest.MonkeyPatch.context() as mp:
+        if stage == "analyze_next_service":
+            def analyze(svc, *args, **kwargs):
+                if svc.name == "svc1":
+                    raise KeyboardInterrupt
+                return analyze_service(svc, *args, **kwargs)
+
+            mp.setattr("codegraph.cli.analyze_service", analyze)
+        else:
+            mp.setattr("codegraph.cli.make_embedder", _interrupt)
+        assert runner.invoke(app, ["index", str(root), *flags]).exit_code != 0
+
+
+def _chunks(root: Path) -> list[ChunkRow]:
+    with Staging(root / ".codegraph" / "staging.db") as staging:
+        return list(staging.iter_chunks())
+
+
+def _fingerprints(root: Path) -> dict[str, str | None]:
+    with Staging(root / ".codegraph" / "staging.db") as staging:
+        return {n: staging.get_meta(f"svc_fingerprint:{n}") for n in ("svc0", "svc1")}
+
+
+_INTERRUPTED_STAGES = pytest.mark.parametrize("stage", ["analyze_next_service", "load_embedder"])
+
+
+@_INTERRUPTED_STAGES
+def test_chunks_recover_after_full_run_interrupted_before_s8(tmp_path, monkeypatch, stage):
+    _patch_only_externals(monkeypatch)
+    clean = _write_two_services(tmp_path / "clean")
+    _index(clean)
+
+    root = _write_two_services(tmp_path / "ws")
+    _index(root)
+    _interrupted_index(root, stage)
+    _index(root, "--incremental")
+
+    assert {c.relpath for c in _chunks(clean) if c.service == "svc0"} >= {
+        "app/main.py", "app/other.py", "app/gone.py",
+    }
+    assert _chunks(root) == _chunks(clean)
+
+
+@_INTERRUPTED_STAGES
+def test_chunks_recover_after_incremental_run_interrupted_before_s8(tmp_path, monkeypatch, stage):
+    """Правка, новый и удалённый файл: после восстановления чанки есть у всех затронутых."""
+    _patch_only_externals(monkeypatch)
+    clean = _write_two_services(tmp_path / "clean")
+    _edit_svc0(clean)
+    _index(clean)
+
+    root = _write_two_services(tmp_path / "ws")
+    _index(root)
+    _edit_svc0(root)
+    _interrupted_index(root, stage, "--incremental")
+    _index(root, "--incremental")
+
+    assert _chunks(root) == _chunks(clean)
+
+
+def test_run_interrupted_inside_s8_is_not_skipped_next_time(tmp_path, monkeypatch):
+    _patch_only_externals(monkeypatch)
+    root = _write_two_services(tmp_path / "ws")
+    _index(root)
+    expected = _chunks(root)
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr("codegraph.cli.run_chunk_embed", _interrupt)
+        assert runner.invoke(app, ["index", str(root)]).exit_code != 0
+
+    assert _fingerprints(root) == {"svc0": "", "svc1": ""}
+    report = _index(root, "--incremental")
+    assert [s["mode"] for s in report["services"]] == ["full", "full"]
+    assert _chunks(root) == expected
+
+
+@pytest.mark.parametrize("flags", [(), ("--incremental",)])
+def test_failed_load_does_not_force_reindex(tmp_path, monkeypatch, flags):
+    """К S9 staging уже полон: недоступная FalkorDB не повод анализировать всё заново."""
+    _patch_only_externals(monkeypatch)
+    root = _write_two_services(tmp_path / "ws")
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr("codegraph.cli.load_graph", _interrupt)
+        assert runner.invoke(app, ["index", str(root), *flags]).exit_code != 0
+    staged = _chunks(root)
+    assert staged
+
+    report = _index(root, "--incremental")
+    assert [s["mode"] for s in report["services"]] == ["skipped", "skipped"]
+    assert _chunks(root) == staged
+
+
+def test_skipped_service_fingerprint_is_never_written(tmp_path, monkeypatch):
+    """Рядом с переанализированным svc0 пропущенный svc1 не пишет fingerprint ни до, ни
+    после S8."""
+    _patch_only_externals(monkeypatch)
+    root = _write_two_services(tmp_path / "ws")
+    _index(root)
+    before = _fingerprints(root)
+    _edit_svc0(root)
+
+    written: list[str] = []
+    real_set_meta = Staging.set_meta
+
+    def spy(self, key, value):
+        written.append(key)
+        real_set_meta(self, key, value)
+
+    monkeypatch.setattr(Staging, "set_meta", spy)
+    report = _index(root, "--incremental")
+
+    assert [s["mode"] for s in report["services"]] == ["incremental", "skipped"]
+    assert "svc_fingerprint:svc0" in written
+    assert "svc_fingerprint:svc1" not in written
+    assert _fingerprints(root) == before

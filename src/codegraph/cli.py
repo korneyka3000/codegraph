@@ -286,11 +286,12 @@ def _svc_fingerprint_key(name: str) -> str:
 
 
 def _fp_to_persist(report: dict, fp: str) -> str:
-    """The value `_analyze_services` should persist under `_svc_fingerprint_key` for a
-    just-produced report: `fp` (the freshly computed `config_fingerprint`) for a clean
-    report, or `""` for a DEGRADED one (M4 final review, IMPORTANT-1 -- scip
-    unavailable this run, `analyze_service`/`_analyze_full` fell back to heuristic
-    defs/refs/edges, resolution="heuristic"/confidence=0.6). Persisting the REAL `fp`
+    """The value `index` should persist under `_svc_fingerprint_key` (after S8, see
+    `_analyze_services` point 4) for a just-produced report: `fp` (the freshly computed
+    `config_fingerprint`) for a clean report, or `""` for a DEGRADED one (M4 final
+    review, IMPORTANT-1 -- scip unavailable this run, `analyze_service`/
+    `_analyze_full` fell back to heuristic defs/refs/edges,
+    resolution="heuristic"/confidence=0.6). Persisting the REAL `fp`
     for a degraded report would let a LATER `--incremental` run see fingerprint_ok=True
     together with an empty on-disk `service_delta` and take the "skipped" branch
     (`_skip_report` hardcodes `degraded=False` unconditionally) -- pinning those
@@ -310,8 +311,10 @@ def _analyze_services(
     cache_dir: Path,
     active_idioms: frozenset[str],
     incremental: bool,
-) -> tuple[list[dict], dict[str, set[str]]]:
-    """S1-S6 per-service orchestration for `index()`, M4 T7. `analyze_service` is
+) -> tuple[list[dict], dict[str, set[str]], dict[str, str]]:
+    """S1-S6 per-service orchestration for `index()`, M4 T7. Returns `(per_service,
+    changed_files, fingerprints)`; the caller MUST write `fingerprints` to staging, and
+    only once `run_chunk_embed` has succeeded (point 4 below). `analyze_service` is
     called by its bare imported name (never `codegraph.pipeline.analyze.
     analyze_service`) for the same reason this whole module always does that -- see
     the module-level comment above the `mcp.server` import: tests/unit/test_cli_m1b.py
@@ -320,13 +323,14 @@ def _analyze_services(
     `incremental=False` (`--incremental` absent, the default): every OTHER concern
     (per-service call shape/count/order, exceptions) is byte-identical to pre-M4 --
     `analyze_service` is called with the SAME two kwargs as always, nothing more. The
-    ONE additive side effect (Global Constraint, M4 plan) is that the JUST-computed
-    config fingerprint is written to staging AFTER each call (via `_fp_to_persist` --
-    an empty `""` sentinel instead of the real fingerprint when the report came back
-    degraded, M4 final review IMPORTANT-1, see that function's own docstring), so a
-    LATER `--incremental` run has a real baseline instead of unconditionally treating
-    every service as "first run" -- and a scip outage this run can never get pinned as
-    a skip-eligible baseline. `changed_files` is always `{}` in this mode -- callers
+    ONE additive side effect (Global Constraint, M4 plan) is that the stored config
+    fingerprint is reset before each call (point 4a) and the JUST-computed one is
+    returned in `fingerprints` (via `_fp_to_persist` -- an empty `""` sentinel instead
+    of the real fingerprint when the report came back degraded, M4 final review
+    IMPORTANT-1, see that function's own docstring), so a LATER `--incremental` run has
+    a real baseline instead of unconditionally treating every service as "first run"
+    -- and a scip outage this run can never get pinned as a skip-eligible
+    baseline. `changed_files` is always `{}` in this mode -- callers
     that care (only `index()`, gated on its own `incremental` flag) must pass `None`
     to `run_chunk_embed` themselves rather than trust this return value, since `{}`
     (a non-None, merely EMPTY dict) means something completely different to
@@ -357,11 +361,18 @@ def _analyze_services(
          falls back to `mode="full"` on its own -- indistinguishable here from case 3
          above by the time this function reads `report["mode"]` back, and correctly
          handled identically either way, see point 5).
-      4. Fingerprint written back UNLESS `report["mode"] == "skipped"` -- a skip
-         means the stored fingerprint already matches (fp_ok was True and nothing
-         changed) by construction, so re-writing it would be a no-op; skipped purely
+      4. Fingerprint returned in `fingerprints` UNLESS `report["mode"] == "skipped"`.
+         It is NOT written here: analyze_service has just deleted the chunks of every
+         file it re-analyzed, and only S8 (`run_chunk_embed`) rebuilds them. `index`
+         writes the values after S8 succeeds, so a run aborted anywhere in between
+         (a later service, S7, loading the embedder, S8 itself) keeps the `""` from
+         point 4a and the next --incremental redoes the service in full instead of
+         skipping it with its chunks missing. It writes them BEFORE S9: staging is
+         complete by then, so an unreachable FalkorDB must not force a re-analysis.
+         A skip means the stored fingerprint already matches (fp_ok was True and nothing
+         changed) by construction, so re-writing it would be a no-op; left out purely
          to keep the skip path's "ZERO staging writes" contract honest end to end,
-         not for correctness. The value written is `_fp_to_persist(report, fp)`, not
+         not for correctness. The value returned is `_fp_to_persist(report, fp)`, not
          unconditionally `fp` -- `_skip_report` hardcodes `degraded=False` so
          "skipped" itself can never carry a degraded report, but "full" CAN (either
          half of case 3 above: its own "NOT fp_ok" branch, or its "fp_ok" branch's
@@ -369,13 +380,13 @@ def _analyze_services(
          for THAT degraded report would let the NEXT --incremental run see
          fingerprint_ok=True plus an empty delta and take the skip branch, pinning
          heuristic (resolution="heuristic", confidence=0.6) results forever even once
-         scip recovers (M4 final review, IMPORTANT-1). `_fp_to_persist` writes `""`
+         scip recovers (M4 final review, IMPORTANT-1). `_fp_to_persist` gives `""`
          instead for a degraded report -- never equal to a real fingerprint, so the
          next run's `fp_ok` always fails, forcing "full" (retrying scip) until a
          clean run finally succeeds.
       4a. BEFORE every analyze_service call that will not skip, the stored fingerprint
          is overwritten with `""` (the write in point 4 restores the real value after
-         the call). begin_service/add_files commit immediately, so a run aborted midway
+         S8). begin_service/add_files commit immediately, so a run aborted midway
          would otherwise leave the OLD fingerprint next to a fresh partial snapshot: the
          next --incremental would see a matching fingerprint and an empty delta and skip
          a half-wiped service, reporting it as checked and clean. A call skips exactly
@@ -394,6 +405,7 @@ def _analyze_services(
     """
     per_service: list[dict] = []
     changed_files: dict[str, set[str]] = {}
+    fingerprints: dict[str, str] = {}
 
     for svc in cfg.services:
         idioms = effective_idioms(cfg, svc)
@@ -404,7 +416,7 @@ def _analyze_services(
                 svc, staging, cache_dir, active_idioms=active_idioms, idioms=idioms,
             )
             fp = config_fingerprint(svc, idioms, active_idioms)
-            staging.set_meta(_svc_fingerprint_key(svc.name), _fp_to_persist(report, fp))
+            fingerprints[svc.name] = _fp_to_persist(report, fp)
             per_service.append(report)
             continue
 
@@ -437,7 +449,7 @@ def _analyze_services(
 
         mode = report.get("mode")
         if mode != "skipped":
-            staging.set_meta(_svc_fingerprint_key(svc.name), _fp_to_persist(report, fp))
+            fingerprints[svc.name] = _fp_to_persist(report, fp)
         if mode == "incremental":
             changed_files[svc.name] = set(report["stale_relpaths"])
         elif mode == "full":
@@ -446,7 +458,7 @@ def _analyze_services(
 
         per_service.append(report)
 
-    return per_service, changed_files
+    return per_service, changed_files, fingerprints
 
 
 @app.command()
@@ -506,7 +518,7 @@ def index(
     # load_workspace (resolve_builtins), незнакомое имя сюда не доедет.
     active_idioms = frozenset(cfg.builtin_idioms)
     with Staging(codegraph_dir / "staging.db") as staging:
-        per_service, changed_files = _analyze_services(
+        per_service, changed_files, fingerprints = _analyze_services(
             cfg, staging, codegraph_dir / "scip", active_idioms, incremental,
         )
         # M2 T7: link_workspace ПОСЛЕ цикла analyze (нужны staged каналы/claims ВСЕХ
@@ -536,6 +548,10 @@ def index(
             run_chunk_embed(cfg, staging, embedder, changed_files)
             if incremental else run_chunk_embed(cfg, staging, embedder)
         )
+        # Строго между S8 и S9: до S8 у переанализированных файлов нет чанков, а сбой S9
+        # не повод анализировать заново (см. `_analyze_services`, пункт 4).
+        for name, fp in fingerprints.items():
+            staging.set_meta(_svc_fingerprint_key(name), fp)
         load_stats = _store_guard(lambda: load_graph(
             staging, lambda name: FalkorStore(cfg.storage.falkordb, name), graph_name
         ))
