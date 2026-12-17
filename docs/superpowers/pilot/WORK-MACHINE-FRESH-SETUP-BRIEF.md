@@ -8,8 +8,14 @@
 >
 > Baseline чисел для сверки — re-run №7 (`docs/superpowers/reports/2026-08-05-pilot-rerun-7.md`):
 > dropped CALLS 101; calls_http 23 static + 7 external + 29 unresolved; NEXT_SEGMENT 43;
-> degraded — нет; hit@8 7/8 на `ru-questions.yaml`. Расхождения ОЖИДАЕМЫ (другой коммит сервисов,
-> конфиг собран заново) — фиксировать, не подгонять.
+> CONSUMES 43 (27 сигналов + 16 Kafka); degraded — нет; hit@8 7/8 на `ru-questions.yaml`.
+> Расхождения ОЖИДАЕМЫ (другой коммит сервисов, конфиг собран заново) — фиксировать, не подгонять.
+> Но «другой коммит» — это гипотеза, а не объяснение: прежде чем списать на него падение числа,
+> сверить его по сервисам (§3.1) и убедиться, что не потеряна идиома.
+>
+> **Машина уже развёрнута по версии брифа от 2026-11-01?** В том шаблоне не хватало трёх идиом
+> (R10 в `reports/2026-11-01-fresh-setup-open-gaps.md`). Весь бриф заново не проходить: §2.1 → §3.1 →
+> дописать дельту в отчёт.
 
 ## 0. Что уже сделано пользователем (не повторять, только проверить)
 
@@ -28,9 +34,9 @@ orders-api → kyc-worker → document-management. Тулчейн (node/npx, sci
 
 | name в workspace | роль в графе |
 |---|---|
-| `camunda-gateway` | HTTP-клиенты `*Client` (декоратор-SDK), producer-обёртка, Temporal-воркфлоу/активности |
-| `verification-requests` | consumer на `BaseConsumer[Event]` из shared-lib, FastAPI-роуты |
-| `document-management` | FastAPI-роуты, HTTP-цель для клиентов |
+| `camunda-gateway` | HTTP-клиенты `*Client` (декоратор-SDK), producer-обёртка, Temporal-воркфлоу/активности, Kafka-консьюмеры на **локальной** обёртке `BaseConsumer` |
+| `verification-requests` | Kafka-консьюмеры на `BaseConsumer[Event]` из shared-lib, FastAPI-роуты |
+| `document-management` | FastAPI-роуты, HTTP-цель для клиентов, **собственные** HTTP-клиенты (декоратор-SDK), Kafka-консьюмеры на `BaseConsumer[Event]` из shared-lib |
 
 Проверить у каждого: `<чекаут>/.venv/bin/python -c "import <главный пакет>"` работает.
 Без рабочего venv сервис уйдёт в `degraded` (scip-python не разрешит импорты) — это
@@ -39,7 +45,8 @@ orders-api → kyc-worker → document-management. Тулчейн (node/npx, sci
 ## 2. Workspace-конфиг (вне репо!)
 
 Файл `~/kyc/ws.yaml` (любое место ВНЕ репозитория codegraph — в нём пути и FQN боевых
-сервисов; в репо его не коммитить). Стартовый шаблон — восстановлен по брифам re-run №1–2;
+сервисов; в репо его не коммитить). **Держать его в приватном рабочем git-репозитории**: прежний
+конфиг существовал в одном экземпляре и пропал вместе со старой машиной. Стартовый шаблон — восстановлен по брифам re-run №1–2;
 **каждый FQN в идиомах сверить с кодом (`rg`) до запуска** — они списаны в июле:
 
 ```yaml
@@ -81,6 +88,13 @@ services:
         # переименован) и сервис-владелец другой. Найти фабричный метод outbox-события (`rg outbox`),
         # повесить на сервис-владелец. Топик из ВЛОЖЕННОЙ Settings-модели статически не резолвится
         # (R8) → канал будет env-плейсхолдер 0.6; константами НЕ подставлять.
+      consumers:
+        - name: base-consumer
+          kind: base_class
+          base_class: "app.consumers.base.BaseConsumer"   # НЕ shared-lib: у оркестратора локальная
+          handler_method: "<метод-хендлер базового consumer'а>"   # обёртка над алиас-импортом базы,
+          event_type_from: { generic_arg: 0 }             # конкретные консьюмеры наследуют ЕЁ
+          topic: { attr: "self.config.topic" }
   - name: verification-requests
     path: <чекаут verification-requests>
     python: .venv
@@ -97,10 +111,43 @@ services:
     path: <чекаут document-management>
     python: .venv
     exclude: ["tests/**", "migrations/**"]
+    idioms:
+      http_clients:                       # свои клиенты у сервиса ЕСТЬ: 9 http-claim'ов в re-run №2
+        - name: doc-storage-sdk
+          file_glob: "**/clients/*.py"
+          class_glob: "*Client"
+          route_from: { decorator: "path_template", arg: 0 }
+          call: "driver.fetch_content|driver.fetch"
+          verb_from: { request_ctor: "Request|ProxyRequest", enum: "Method" }
+          base_url: { settings: "app.config.services.DocStorageSettings.host" }   # сверить FQN
+      consumers:
+        - name: base-consumer
+          kind: base_class
+          base_class: "kyc_base_consumer.base.BaseConsumer"   # прямое наследование, как у vr
+          handler_method: "<метод-хендлер базового consumer'а>"
+          event_type_from: { generic_arg: 0 }
+          topic: { attr: "self.config.topic" }
 ```
 
 DSL идиом целиком: `codegraph.example.yaml` (прокомментирован) и `fixtures/workspace.yaml`.
 Temporal-сигналы, роуты FastAPI, `aiohttp`-клиенты по builtin-идиомам — конфига не требуют.
+
+### 2.1. Сверка полноты конфига (ДО индекса)
+
+Индексатор не предупреждает о паттерне, под который нет идиомы: рёбер просто не будет. Поэтому
+для каждого из трёх сервисов:
+
+```bash
+rg -n "BaseConsumer\[" <чекаут> -g '*.py' -g '!tests/**'            # Kafka-консьюмеры
+rg -n "@path_template|driver\.fetch" <чекаут> -g '*.py' -g '!tests/**'  # вызовы HTTP-SDK
+```
+
+| Нашлось в сервисе | В `ws.yaml` у ЭТОГО сервиса обязана быть |
+|---|---|
+| классы-наследники `BaseConsumer[...]` | `idioms.consumers` с FQN той базы, которую импортирует этот сервис |
+| `@path_template` / `driver.fetch*` | `idioms.http_clients`, и её `file_glob` накрывает КАЖДЫЙ найденный файл |
+
+Число наследников `BaseConsumer[...]` по сервисам записать: с ним сверяется §3.1.
 
 ## 3. Индекс — итеративно
 
@@ -118,8 +165,40 @@ uv run codegraph index ~/kyc/ws.yaml                # первый прогон:
    динамический пол: sessionmaker-атрибуты, callable-параметры).
 3. `calls_http`: static ≈ 23, external ≈ 24, unresolved ≈ 3 (fresh-setup 2026-11-01 с per-client
    идиомами; у №7 было 23/7/29 с одной идиомой), `route_prefix_unresolved = 0`.
-4. PRODUCES/CONSUMES > 0 по обеим идиомам, `next_segments` ≈ 43, `processes` > 0.
+4. PRODUCES/CONSUMES > 0 по обеим идиомам, `next_segments` ≈ 43, `processes` > 0. Совпадение
+   `next_segments` НЕ доказывает полноту: эти 43 = 23 http- + 20 сигнальных пар, Kafka-консьюмеры
+   в них не входят.
 5. `signal_send_unlinked` мал; `producer_unresolved_channel`, `http_*_unresolved` — записать.
+
+### 3.1. Числа по каждому сервису (обязательно)
+
+Суммы по workspace прячут потерю целого сервиса: на прогоне 2026-11-01 пропажа трёх идиом прошла
+как «другой коммит». Из каталога с `ws.yaml`:
+
+```bash
+sqlite3 -header -column .codegraph/staging.db "
+SELECT service, 'http_call' AS kind, COUNT(*) AS n FROM claims WHERE kind='http_call' GROUP BY 1
+UNION ALL
+SELECT n.service, CASE WHEN e.dst LIKE 'chan:temporal_signal:%' THEN 'CONSUMES signal'
+       WHEN e.type='CONSUMES' THEN 'CONSUMES kafka' ELSE e.type END, COUNT(DISTINCT e.src||'|'||e.dst)
+FROM edges e JOIN nodes n ON n.id=e.src
+WHERE e.type='CONSUMES' OR (e.type='PRODUCES' AND e.dst NOT LIKE 'chan:temporal_signal:%')
+GROUP BY 1,2 ORDER BY 1,2;"
+```
+
+| Сервис | `http_call` | `CONSUMES kafka` | `CONSUMES signal` |
+|---|---|---|---|
+| `camunda-gateway` | 50 | > 0 | 27 |
+| `verification-requests` | — | > 0 | — |
+| `document-management` | 9 | > 0 | — |
+| **Итого, июль–август** | **59** | **16** | **27** |
+| Прогон 2026-11-01 (три идиомы потеряны) | 50 | ≈ 8 (35 минус 27 сигналов, не измерено) | не измерено |
+
+Это ОЖИДАНИЯ по старым отчётам (re-run №1–3); разбивка 16 по сервисам не сохранилась.
+Обязательное условие одно: `CONSUMES kafka` у сервиса ≈ числу наследников `BaseConsumer[...]`
+из §2.1. Ноль там, где `rg` что-то нашёл, — ошибка конфига, а не «другой коммит».
+
+### 3.2. Если идиома дала ноль
 
 Если какая-то идиома дала ноль — это FQN не совпал с кодом: `rg` по сервису → поправить
 `call:`/`base_class:` → `index --incremental` (смена идиом сама форсирует full для сервиса).
@@ -145,12 +224,15 @@ claude mcp list        # codegraph: ✔ Connected
 ## 6. Отчёт
 
 `docs/superpowers/reports/<дата>-fresh-setup-SANITIZED.md`: таблицы `services`/`health`/
-`linking` (числа), чекпойнты §3 met / not met с числами, итерации идиом (обезличенно:
+`linking` (числа), таблица §3.1 по сервисам рядом с числом найденных `rg` консьюмеров,
+чекпойнты §3 met / not met с числами, итерации идиом (обезличенно:
 «FQN producer-обёртки изменился», без имён), времена индекса (scip / эмбеддинг отдельно),
 что пришлось чинить. **Без qualified-имён, путей, кода, содержимого ws.yaml.** Коммит
 `docs(pilot): fresh-machine setup report`; push делает пользователь.
 
-Затем — эстафета: `WORK-MACHINE-LIVE-LLM-BRIEF.md` §0 (смоук уже сделан, сразу §1).
+Затем — эстафета: `WORK-MACHINE-LIVE-LLM-BRIEF.md` §0 (смоук уже сделан, сразу §1), но только
+когда §3.1 сошлась: вопрос «что случится, когда прилетит событие X» на графе без
+Kafka-консьюмеров оркестратора проверяет дыру в конфиге, а не агента.
 
 ## История
 
@@ -158,6 +240,9 @@ claude mcp list        # codegraph: ✔ Connected
   (5 прогонов, 4 правки конфига; шаблон выше уже исправлен по его находкам: `handler_method`,
   `env_sources` обязателен, per-client http-идиомы, outbox перенесён). Открытые gap'ы R8/R9 —
   `reports/2026-11-01-fresh-setup-open-gaps.md`.
+- 2026-12-17 — в шаблон возвращены три потерянные идиомы (R10): консьюмеры `camunda-gateway`,
+  консьюмеры и HTTP-клиенты `document-management`. Добавлены сверка полноты §2.1 и числа по
+  сервисам §3.1. На рабочей машине ещё не проверено.
 
 ## Правила
 
