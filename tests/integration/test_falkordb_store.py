@@ -425,3 +425,13 @@ def test_graph_exists_is_read_only_and_flips_after_write(falkordb_cfg):
         assert store.graph_exists() is True
     finally:
         _cleanup(falkordb_cfg, EXISTS)
+
+
+def test_database_cuts_a_long_read_before_the_mcp_server_stops_waiting(falkordb_cfg):
+    """На этом держится разбор ошибок в mcp/server.py: 10 с молчания -- это неработающая
+    база, а не долгий запрос. Читает только настройку базы, графа не создаёт."""
+    from codegraph.mcp.server import STORE_TIMEOUT_S
+
+    limit = FalkorStore(falkordb_cfg, "codegraph_unused").read_timeout_ms()
+    assert 0 < limit < STORE_TIMEOUT_S * 1000
+

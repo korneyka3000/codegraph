@@ -250,6 +250,14 @@ class FalkorStore:
         edges = self._g.query("MATCH ()-[e]->() RETURN type(e), count(e)")
         return {"nodes": dict(nodes.result_set), "edges": dict(edges.result_set)}
 
+    def read_timeout_ms(self) -> int:
+        """Через сколько миллисекунд база сама обрывает запрос на чтение; 0 -- никогда.
+        Считается осторожно: если заданы новые `TIMEOUT_DEFAULT` или `TIMEOUT_MAX`, старый
+        `TIMEOUT` в расчёт не идёт."""
+        db = self._connect()
+        default, cap = int(db.config_get("TIMEOUT_DEFAULT")), int(db.config_get("TIMEOUT_MAX"))
+        return default if default or cap else int(db.config_get("TIMEOUT"))
+
     def search_fulltext(
         self, query: str, k: int, kinds: Sequence[str] | None = None
     ) -> list[dict]:
