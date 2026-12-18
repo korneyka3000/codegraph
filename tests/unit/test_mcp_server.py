@@ -143,3 +143,64 @@ def test_tool_on_a_silent_database_answers_with_the_start_hint_instead_of_hangin
     error = asyncio.run(call())["error"]
     assert error.startswith("falkordb unreachable: Timeout")  # таймаут, а не обрыв через 3 с
     assert "docker compose up -d" in error
+
+
+def test_server_tells_the_agent_when_to_use_the_graph(tmp_path):
+    """Без этого агент с подключённым codegraph отвечает одним grep'ом (живая проверка
+    M13: 0 вызовов графа в 2 прогонах из 2)."""
+    cfg = _cfg(tmp_path)
+
+    async def _run():
+        async with Client(server_mod.build_server(cfg, cfg.graph_name)) as c:
+            tools = {t.name: t.description for t in await c.list_tools()}
+            return c.initialize_result.instructions, tools
+
+    instructions, tools = asyncio.run(_run())
+    for tool in ("trace_process", "who_calls", "expand_neighbors", "find_paths", "search_code"):
+        assert tool in instructions
+    assert "МЕЖДУ сервисами" in instructions
+    # событие и топик поиском по именам не находятся: id канала агент должен знать заранее
+    for kind in ("event_type", "kafka_topic", "temporal_signal", "http"):
+        assert f"chan:{kind}:" in instructions
+    assert "не значит, что её нет" in instructions  # граф не доказывает отсутствие связи
+    assert "<сервис>:<МЕТОД> <путь>" in tools["trace_process"]
+
+
+class _SelectorQuery:
+    """GraphQuery, в графе которого один маршрут и его обработчик."""
+
+    def __init__(self, **_kwargs) -> None:
+        self.traced: list[str] = []
+
+    def trace_process(self, entrypoint_id: str, **_options) -> dict:
+        self.traced.append(entrypoint_id)
+        if entrypoint_id == "sym:svc:handler":
+            return {"segments": [], "confidence": 1.0, "truncated": False}
+        return {"error": f"entrypoint not found: {entrypoint_id}"}
+
+    def resolve_selector(self, selector: str) -> dict:
+        if selector == "svc:POST /orders":
+            return {"node_id": "sym:svc:handler"}
+        return {"error": f"entrypoint not found for selector: {selector}"}
+
+
+def _trace(tmp_path, monkeypatch, entrypoint_id: str) -> dict:
+    monkeypatch.setattr(server_mod, "GraphQuery", _SelectorQuery)
+    cfg = _cfg(tmp_path)
+
+    async def _run():
+        async with Client(server_mod.build_server(cfg, cfg.graph_name)) as c:
+            return (await c.call_tool("trace_process", {"entrypoint_id": entrypoint_id})).data
+
+    return asyncio.run(_run())
+
+
+@pytest.mark.parametrize("entrypoint", ["sym:svc:handler", "svc:POST /orders"])
+def test_trace_process_takes_a_node_id_or_a_route_selector(tmp_path, monkeypatch, entrypoint):
+    assert _trace(tmp_path, monkeypatch, entrypoint)["segments"] == []
+
+
+def test_trace_process_says_what_to_pass_when_nothing_matches(tmp_path, monkeypatch):
+    error = _trace(tmp_path, monkeypatch, "svc:GET /nothing")["error"]
+    assert error.startswith("entrypoint not found: svc:GET /nothing")
+    assert "find_entrypoint" in error and "<service>:<METHOD> <path>" in error

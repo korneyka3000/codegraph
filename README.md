@@ -197,7 +197,7 @@ workspace, а не в точечных правках внутри одного 
 | `who_calls(node_id, transitive=false, max_depth=3)` | Кто вызывает узел через `CALLS` — прямо или транзитивно. |
 | `find_paths(from_id, to_id, max_hops=8, edge_types?)` | Путь между двумя узлами (двунаправленный BFS). |
 | `list_processes()` | Все `BusinessProcess`-узлы (из конфига и/или Temporal-воркфлоу). |
-| `trace_process(entrypoint_id, direction="downstream", max_segments=12, min_confidence=0.3, include_source=false, compact=true)` | Трассировка бизнес-процесса сегментами через `Channel`-границы (то, что показывает `codegraph trace`). `compact=true` схлопывает длинные линейные хвосты (>15 шагов/сегмент) в `{"collapsed": N}`-маркеры — роли/ветвления/exit-шаги никогда не схлопываются; `compact=false` — каждый шаг без исключений. |
+| `trace_process(entrypoint_id, direction="downstream", max_segments=12, min_confidence=0.3, include_source=false, compact=true)` | Трассировка бизнес-процесса сегментами через `Channel`-границы (то, что показывает `codegraph trace`). `entrypoint_id` — id узла либо селектор `<сервис>:<МЕТОД> <путь>` / `<сервис>:<модуль.имя>`, как у `codegraph trace`. `compact=true` схлопывает длинные линейные хвосты (>15 шагов/сегмент) в `{"collapsed": N}`-маркеры — роли/ветвления/exit-шаги никогда не схлопываются; `compact=false` — каждый шаг без исключений. |
 | `find_entrypoint(query, kinds?, k=5)` | Гибридный поиск точки входа (fulltext по `Sym` + vector по `Chunk`, RRF). |
 | `search_code(query, k=8, service?, mode="hybrid")` | Поиск по коду (`text` / `vector` / `hybrid`). |
 

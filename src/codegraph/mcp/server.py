@@ -55,6 +55,41 @@ START_HINT = (
 )
 
 
+# Агент видит это при подключении сервера и по нему решает, брать ли граф вообще.
+INSTRUCTIONS = """\
+codegraph -- граф кода этих сервисов: функции, классы, HTTP-маршруты, Kafka-топики, события,
+Temporal-воркфлоу и связи между ними, в том числе МЕЖДУ сервисами: кто публикует в топик и кто
+его читает, в какой обработчик приходит вызов клиента.
+
+Вопрос о связях между сервисами начинайте с графа, а не с поиска по файлам: один вызов заменяет
+десятки чтений, а связь через топик, событие или HTTP-клиент поиском по тексту легко пропустить.
+
+- «что происходит после запроса X», «какие сервисы участвуют» -- trace_process с селектором
+  "<сервис>:<МЕТОД> <путь>", например "billing-api:POST /invoices": вся цепочка через границы
+  сервисов за один вызов;
+- «кто публикует или читает событие, топик, сигнал», «кто вызывает маршрут» -- expand_neighbors
+  по узлу канала. Его id известен заранее: "chan:event_type:<Имя>", "chan:kafka_topic:<имя>",
+  "chan:temporal_signal:<имя>", "chan:http:<сервис>:<МЕТОД> <путь>". В ответе PRODUCES и
+  CALLS_HTTP -- кто пишет, CONSUMES и HANDLES -- кто принимает; дальше -- trace_process от
+  принимающего. Пустой ответ -- такого канала в графе нет;
+- «кто вызывает функцию X» -- who_calls; «как связаны A и B» -- find_paths;
+- узел по имени -- find_entrypoint; «где в коде про X», когда имя неизвестно -- search_code;
+  готовые процессы -- list_processes.
+id найденного узла подходит для trace_process, who_calls и expand_neighbors.
+
+Найденное сверяйте с кодом: у узла есть relpath и start_line (get_source или чтение файла).
+Поиск по файлам -- для проверки и для вопросов внутри одного файла.
+
+Граф построен статическим анализом. У связи есть confidence: низкое значение -- предположение,
+проверьте его по коду. Если граф не нашёл связь, это ещё не значит, что её нет: имена топиков,
+собранные на лету, и вызовы через рефлексию он не видит."""
+
+SELECTOR_HINT = (
+    '; pass a node id (from list_processes, find_entrypoint or search_code) or a selector '
+    '"<service>:<METHOD> <path>" / "<service>:<module.name>"'
+)
+
+
 def _default_embedder_factory(cfg: WorkspaceConfig) -> Callable[[], Embedder | None]:
     """M3 T7 default wiring for `build_server`'s new `embedder_factory` param: lazily
     build the workspace's configured embedder (`cfg.embedding`) the same
@@ -127,17 +162,18 @@ def build_server(
         unreachable_hint=START_HINT,
     )
 
-    mcp = FastMCP("codegraph")
+    mcp = FastMCP("codegraph", instructions=INSTRUCTIONS)
 
     @mcp.tool
     def graph_stats() -> dict:
-        """Счётчики узлов по kind и рёбер по type в текущем графе."""
+        """Сколько в графе узлов каждого вида и рёбер каждого типа. Быстрая проверка, что
+        граф загружен и какие связи в нём есть."""
         return gq.graph_stats()
 
     @mcp.tool
     def get_source(node_id: str, context_lines: int = 0) -> dict:
-        """Исходный текст узла (+/- context_lines строк контекста) с флагом staleness
-        (файл на диске изменился после индексации -- содержимое может не совпадать)."""
+        """Исходный текст узла по его id: файл, строки, код (context_lines -- сколько строк
+        добавить вокруг). stale=true -- файл изменился после индексации, граф мог устареть."""
         return gq.get_source(node_id, context_lines=context_lines)
 
     @mcp.tool
@@ -148,25 +184,22 @@ def build_server(
         depth: int = 1,
         limit: int = 50,
     ) -> dict:
-        """BFS-обход соседей узла (depth клампится к 1..3), суммарно не более limit
-        hops; truncated=true, если реальных соседей было больше. edge_types=None и
-        edge_types=[] эквивалентны -- оба означают "без фильтра, любой тип ребра".
-        Каждый hop несёт своё направление (direction: "out"|"in") -- в режиме
-        direction="both" это различает исходные и обратные рёбра после слияния.
-        Невалидный direction -> {"error": "invalid direction: ..."} (не исключение)."""
+        """С чем связан узел: что он вызывает, куда публикует, кто на него ссылается. Для
+        канала (топик, событие, HTTP-маршрут) показывает, кто в него пишет и кто читает --
+        так находят получателя в другом сервисе.
+
+        depth -- глубина обхода, 1..3; не больше limit связей, truncated=true -- их было
+        больше. edge_types -- оставить только эти типы рёбер (их список даёт graph_stats);
+        пусто -- все. direction у каждой связи: "out" -- от узла, "in" -- к узлу."""
         return gq.expand_neighbors(
             node_id, edge_types=edge_types, direction=direction, depth=depth, limit=limit
         )
 
     @mcp.tool
     def who_calls(node_id: str, transitive: bool = False, max_depth: int = 3) -> dict:
-        """Вызывающие узел через CALLS-рёбра: прямые (transitive=false) или BFS вверх
-        по цепочке вызовов до max_depth (клампится к 1..5, transitive=true). M10 T2
-        (pilot §4.3): если у node_id роль TemporalActivity, дополнительно
-        учитываются входящие INVOKES_ACTIVITY-рёбра (воркфлоу вызывает активность
-        через execute_activity_method) на всех уровнях обхода -- такие callers несут
-        доп. поле mechanism="invokes_activity"; обычные CALLS-callers его не несут.
-        Для узлов без роли TemporalActivity поведение не меняется."""
+        """Кто вызывает функцию или метод: прямые вызывающие либо вся цепочка вверх
+        (transitive=true, max_depth 1..5). Для Temporal-активности в ответе есть и
+        воркфлоу, которые её запускают (у них mechanism="invokes_activity")."""
         return gq.who_calls(node_id, transitive=transitive, max_depth=max_depth)
 
     @mcp.tool
@@ -178,22 +211,34 @@ def build_server(
         include_source: bool = False,
         compact: bool = True,
     ) -> dict:
-        """Трассировка бизнес-процесса от entrypoint_id вниз по цепочке вызовов и
-        каналов (downstream-only в M2 -- direction="upstream" -> error dict, не
-        исключение). max_segments клампится к 1..20, каждый сегмент -- до 15 хопов
-        вглубь / 8 в ширину (truncated -- на сегменте и агрегированно). confidence --
-        минимум по всем пройденным рёбрам (шагам и меж-сегментным переходам),
-        отфильтрованным по min_confidence. include_source=true подмешивает исходный
-        текст (get_source) в каждый узел трассы, best-effort (узлы без источника --
-        напр. Channel -- остаются без "source", не ошибка). compact=true (по
-        умолчанию, M5 T5) схлопывает длинные линейные хвосты внутри сегмента
-        (>15 шагов, см. query/traverse.py _compact_steps) в
-        {"collapsed": N}-маркеры -- роли/ветвления/exit-шаги никогда не
-        схлопываются; compact=false возвращает каждый шаг без исключений."""
-        return gq.trace_process(
-            entrypoint_id, direction=direction, max_segments=max_segments,
-            min_confidence=min_confidence, include_source=include_source, compact=compact,
-        )
+        """Что происходит после точки входа: вызовы внутри сервиса и переходы в другие
+        сервисы через HTTP, Kafka, события и Temporal -- вся цепочка за один вызов. Главный
+        инструмент для вопроса «что дальше после запроса или события X».
+
+        entrypoint_id -- id узла (из list_processes, find_entrypoint, search_code) либо
+        селектор: "<сервис>:<МЕТОД> <путь>" (например "billing-api:POST /invoices") или
+        "<сервис>:<модуль.имя>".
+
+        Ответ: segments -- по одному на участок внутри сервиса: entry (точка входа), steps
+        (вызовы), exits (каналы, через которые процесс уходит дальше; next_entry_ids --
+        точки входа следующих сегментов, external=true -- вызов наружу). confidence --
+        наименьшая уверенность среди пройденных связей; связи слабее min_confidence
+        отброшены. truncated=true -- цепочка обрезана (max_segments 1..20, глубина
+        сегмента 15). include_source=true добавляет код каждого узла. compact=false
+        показывает и длинные линейные участки, которые иначе свёрнуты в {"collapsed": N}.
+        Только direction="downstream"."""
+        options = {
+            "direction": direction, "max_segments": max_segments,
+            "min_confidence": min_confidence, "include_source": include_source,
+            "compact": compact,
+        }
+        result = gq.trace_process(entrypoint_id, **options)
+        if str(result.get("error", "")).startswith("entrypoint not found"):
+            resolved = gq.resolve_selector(entrypoint_id)
+            if "node_id" in resolved:
+                return gq.trace_process(resolved["node_id"], **options)
+            result["error"] += SELECTOR_HINT
+        return result
 
     @mcp.tool
     def find_paths(
@@ -202,26 +247,24 @@ def build_server(
         max_hops: int = 8,
         edge_types: list[str] | None = None,
     ) -> dict:
-        """BFS-путь между from_id и to_id по рёбрам в обе стороны (max_hops
-        клампится к 1..12); путь -- список узлов с рёбрами, которыми до них дошли
-        (edge_type/direction у самого from_id -- null). Путь не найден ->
-        {"path": null} (не ошибка)."""
+        """Как связаны два узла: кратчайший путь между ними по рёбрам в любую сторону
+        (max_hops 1..12). path -- узлы по порядку, у каждого тип и направление ребра,
+        которым до него дошли. Пути нет -- {"path": null}, это не ошибка."""
         return gq.find_paths(from_id, to_id, max_hops=max_hops, edge_types=edge_types)
 
     @mcp.tool
     def list_processes() -> dict:
-        """Все BusinessProcess-узлы графа (id/name/entrypoint_id/source), отсортированы
-        по id."""
+        """Бизнес-процессы, известные графу (из конфигурации и Temporal-воркфлоу).
+        entrypoint_id каждого можно сразу передать в trace_process."""
         return gq.list_processes()
 
     @mcp.tool
     def find_entrypoint(query: str, kinds: list[str] | None = None, k: int = 5) -> dict:
-        """Гибридный (fulltext по Sym + vector по Chunk, RRF-фьюжн) поиск точки входа
-        (k клампится к 1..20); kinds -- опциональный фильтр по n.kind, применяется
-        ПОСЛЕ фьюжна. Нет доступного embedder'а для этого воркспейса (или граф ещё не
-        эмбеден/эмбеден другой моделью) -- молчаливая деградация в чистый fulltext
-        (mode_used="text" в ответе), НЕ ошибка. Пустой результат (в т.ч. запрос из
-        одних RediSearch-спецсимволов) -- тоже не ошибка, {"results": [], ...}."""
+        """Найти узел по словам: имя функции или класса, название процесса. Даёт id для
+        trace_process, who_calls и expand_neighbors. kinds -- оставить только эти виды
+        узлов (например ["Function"]); k -- сколько вернуть, 1..20. Пустой results -- ничего
+        не нашлось, это не ошибка. mode_used="text" -- искали только по тексту (векторный
+        поиск недоступен)."""
         return gq.find_entrypoint(query, kinds=kinds, k=k)
 
     @mcp.tool
@@ -231,38 +274,22 @@ def build_server(
         service: str | None = None,
         mode: Literal["hybrid", "vector", "text"] = "hybrid",
     ) -> dict:
-        """Поиск по коду (Chunk-узлам) -- text (fulltext по тексту/заголовку чанка),
-        vector (по embedding'у) или hybrid (RRF-фьюжн обоих, по умолчанию); k --
-        top-k РАЗНЫХ СИМВОЛОВ, не сырых чанков (M12 T1, см. ниже), клампится к 1..20;
-        service -- опциональный фильтр по владеющему сервису. mode="vector" без
-        доступного embedder'а (или при рассинхроне модели с той, которой граф
-        эмбеден) -- {"error": ...}; mode="hybrid" в той же ситуации молчаливо
-        деградирует в text-only (mode_used="text" в ответе). Результат:
-        {"items": [{chunk_id, symbol_id, qualified_name, enclosing_symbol,
-        chunk_kind, service, relpath, start_line, end_line, snippet, score,
-        sibling_chunks}, ...], "mode_used": ...}. enclosing_symbol -- qualified_name
-        владеющего чанком символа (то же значение, что qualified_name); chunk_kind --
-        его kind ("Module"/"Class"/"Function") -- вместе показывают, покрывает ли
-        чанк ровно один метод (chunk_kind="Function") или содержимое уровня класса
-        (chunk_kind="Class": часть большого класса, либо класс целиком).
+        """Поиск по коду, когда точное имя неизвестно: по смыслу и по словам. Возвращает k
+        (1..20) разных функций и классов с файлом, строками и фрагментом; symbol_id
+        годится для trace_process, who_calls и expand_neighbors.
 
-        Top-k различных символов (M12 T1, pilot §4.1): большие классы режутся на N
-        чанков, часть которых делит один symbol_id (различаются лишь ##cN в
-        chunk_id) -- раньше это позволяло sibling-чанкам ОДНОГО такого класса забить
-        весь top-k, вытеснив чанки других, реально разных символов (напр. нужный
-        метод-чанк). Теперь кандидаты агрегируются по symbol_id ПОСЛЕ RRF-фьюжна:
-        каждый символ представлен ровно одним (лучшим по рангу) чанком, top-k -- это
-        k РАЗНЫХ символов. sibling_chunks на каждом item -- сколько ЕЩЁ чанков ТОГО
-        ЖЕ символа было в пуле кандидатов (0 -- символ был в пуле единственным
-        чанком, типичный случай для класса, целиком влезающего в один чанк).
+        service -- искать в одном сервисе. Вопрос «где обрабатывается X» -- указывайте
+        сервис-владелец обработчика: без фильтра верх списка занимают клиенты, их больше.
+        Вопрос «кто вызывает X» -- без фильтра.
 
-        Клиент vs сервер (pilot §4.2): у вопроса вида «где ОБРАБАТЫВАЕТСЯ X» (сервер,
-        напр. HTTP/consumer-хендлер) и «кто ВЫЗЫВАЕТ X» (клиент) отвечают чанки из
-        РАЗНЫХ сервисов -- без service-фильтра клиентские методы (их обычно больше,
-        они чаще встречаются по всему workspace) склонны доминировать в топе даже
-        когда вопрос о серверной стороне. Для «где обрабатывается» -- фильтруйте
-        service=<серверный сервис> (владелец хендлера/обработчика); для «кто
-        вызывает» -- service=<сервис-клиент> либо вовсе без фильтра."""
+        mode: "hybrid" (по умолчанию) -- смысл и слова вместе; "text" -- только слова;
+        "vector" -- только смысл, без эмбеддера вернёт {"error": ...}. mode_used="text"
+        в ответе -- векторный поиск недоступен, искали по словам.
+
+        items: chunk_id, symbol_id, qualified_name, enclosing_symbol, chunk_kind
+        ("Module" / "Class" / "Function" -- что покрывает фрагмент), service, relpath,
+        start_line, end_line, snippet, score, sibling_chunks (сколько ещё фрагментов
+        того же класса подошло)."""
         return gq.search_code(query, k=k, service=service, mode=mode)
 
     return mcp
