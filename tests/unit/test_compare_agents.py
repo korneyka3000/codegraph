@@ -768,6 +768,7 @@ def test_grep_on_simple_questions_is_not_a_warning():
     "вызвал find_paths", "через expand_neighbors", "chan:kafka_topic:x", "confidence 0.8",
     "NEXT_SEGMENT", "по графу", "MCP-сервер", "в графе нет",
     "ребро PRODUCES", "CALLS_HTTP от клиента", "узел sym:billing:app.pay", "proc:refund",
+    "INVOKES_ACTIVITY к активности", "связь DEPENDS_ON",
 ])
 def test_words_that_reveal_the_agent_are_counted(answer):
     assert ca.REVEALING.search(answer)
@@ -776,6 +777,7 @@ def test_words_that_reveal_the_agent_are_counted(answer):
 @pytest.mark.parametrize("answer", [
     "см. параграф 3 и график платежей", "поле face_match_confidence в модели", "tmcp_client.py",
     "the worker consumes it and handles the reply", "класс Produces", "asym: x",
+    "it depends_on the queue", "invokes_activity()",
 ])
 def test_ordinary_words_do_not_count_as_revealing(answer):
     assert not ca.REVEALING.search(answer)

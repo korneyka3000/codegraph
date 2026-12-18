@@ -44,7 +44,8 @@ REVEALING = re.compile(
     r"codegraph|\bmcp\b|trace_process|who_calls|search_code|find_entrypoint|find_paths"
     r"|expand_neighbors|list_processes|graph_stats|get_source|chan:|\bconfidence\b"
     r"|NEXT_SEGMENT|PART_OF_PROCESS|\bграф(?:а|у|е|ом|ы)?\b"
-    r"|\bsym:|\bproc:|(?-i:\b(?:PRODUCES|CONSUMES|HANDLES|CALLS_HTTP)\b)",
+    r"|\bsym:|\bproc:"
+    r"|(?-i:\b(?:PRODUCES|CONSUMES|HANDLES|CALLS_HTTP|INVOKES_ACTIVITY|DEPENDS_ON)\b)",
     re.I,
 )
 _RESULT_LINE = re.compile(rb'"type":\s*"result"')
